@@ -6,6 +6,7 @@ const (
 	ContentType       = "application/morse-sealed"
 	DoorClientAddress = "Door-Client-Address"
 	DoorHost          = "Door-Host"
+	DoorSealed        = "Door-Sealed"
 )
 
 type Route struct {

@@ -528,6 +528,60 @@ func TestTheFloorLeavesAnE2EEBodyUntouched(t *testing.T) {
 	}
 }
 
+// why: the approved plan for E2EE 2.1 has the relay forward X-E2EE-Request-Key beside the five headers of version 2.
+func TestTheSidecarSealsAV21ChatsSixHeadersInside(t *testing.T) {
+	r, relayServer := newRelay(t)
+	sidecar := startSidecar(t, relayServer.URL, "dev", "tee", true)
+	req, _ := http.NewRequest(http.MethodPost, sidecar.URL+"/v1/chat/completions", strings.NewReader(`{"model":"stub","messages":[{"role":"user","content":"ab12"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	sent := map[string]string{"X-E2EE-Version": "2.1", "X-E2EE-Nonce": strings.Repeat("ab", 32), "X-E2EE-Timestamp": "1790000000", "X-Client-Pub-Key": "c1", "X-Model-Pub-Key": "d2", "X-E2EE-Request-Key": "0102030405"}
+	for name, value := range sent {
+		req.Header.Set(name, value)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(r.opened) != 1 {
+		t.Fatalf("%d opened", len(r.opened))
+	}
+	for name, value := range sent {
+		if got := r.opened[0].Headers[http.CanonicalHeaderKey(name)]; got != value && r.opened[0].Headers[name] != value {
+			t.Errorf("the seal carries %s %q, want %q: %v", name, got, value, r.opened[0].Headers)
+		}
+	}
+}
+
+func TestTheSidecarRefusesAV21ChatWhoseHeadersAreRepeatedOrMalformedBeforeSealingIt(t *testing.T) {
+	r, relayServer := newRelay(t)
+	sidecar := startSidecar(t, relayServer.URL, "dev", "tee", true)
+	for name, edit := range map[string]func(h http.Header){
+		"a repeated nonce":           func(h http.Header) { h.Add("X-E2EE-Nonce", strings.Repeat("ab", 32)) },
+		"a repeated version":         func(h http.Header) { h.Add("X-E2EE-Version", "2") },
+		"a request key not in ASCII": func(h http.Header) { h.Set("X-E2EE-Request-Key", "café") },
+	} {
+		req, _ := http.NewRequest(http.MethodPost, sidecar.URL+"/v1/chat/completions", strings.NewReader(chat))
+		req.Header.Set("Content-Type", "application/json")
+		for name, value := range map[string]string{"X-E2EE-Version": "2.1", "X-E2EE-Nonce": strings.Repeat("ab", 32), "X-E2EE-Timestamp": "1790000000", "X-Client-Pub-Key": "c1", "X-Model-Pub-Key": "d2", "X-E2EE-Request-Key": "0102030405"} {
+			req.Header.Set(name, value)
+		}
+		edit(req.Header)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(out), "e2ee_invalid_header") {
+			t.Errorf("%s: %d %s, want 400 e2ee_invalid_header", name, resp.StatusCode, out)
+		}
+	}
+	if len(r.opened) != 0 {
+		t.Fatalf("the relay opened %d requests the sidecar should have refused", len(r.opened))
+	}
+}
+
 func startVeilSidecar(t *testing.T, upstream string, force bool) *httptest.Server {
 	s, err := configure(options{upstream: upstream, key: "sk_test", pins: writePins(t), env: "dev", dev: true, privacyVeil: force})
 	if err != nil {

@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strings"
 	"time"
 )
 
@@ -107,6 +109,10 @@ type Head struct {
 	// random id for the chat, at least 16 bytes in base64url, under which the worker may cache where details were.
 	PrivacyVeil          json.RawMessage `json:"privacy_veil,omitempty"`
 	PrivacyVeilPartition string          `json:"privacy_veil_partition,omitempty"`
+	// why: the map above keeps one value of a repeated header, so a head that repeats one lists every value here for the worker to classify.
+	Seen http.Header `json:"-"`
+	// why: inside the seal so a build from before it, which refuses a head with an unknown field, refuses the call before reserving; beside the seal an older instance would ignore it and draw the included use.
+	CreditsOnly bool `json:"credits_only,omitempty"`
 }
 
 type wireHead struct {
@@ -201,6 +207,10 @@ func parseInner(inner []byte) (Head, []byte, error) {
 	if headLen > len(inner)-4 || headLen > MaxHead {
 		return Head{}, nil, fmt.Errorf("%w: head length", ErrInvalid)
 	}
+	repeated, container := repeatsAHeader(inner[4 : 4+headLen])
+	if container {
+		return Head{}, nil, fmt.Errorf("%w: repeated headers object", ErrInvalid)
+	}
 	var head wireHead
 	dec := json.NewDecoder(bytes.NewReader(inner[4 : 4+headLen]))
 	dec.DisallowUnknownFields()
@@ -215,6 +225,7 @@ func parseInner(inner []byte) (Head, []byte, error) {
 	if bytes.ContainsFunc(padding, func(r rune) bool { return r != 0 }) {
 		return Head{}, nil, fmt.Errorf("%w: padding", ErrInvalid)
 	}
+	head.Head.Seen = repeated
 	return head.Head, bytes.Clone(body), nil
 }
 
@@ -329,3 +340,56 @@ func (i Inner) sealUnder(keys [][]byte, head Head, cek [cekSize]byte, wrap wrapp
 }
 
 func padding(n int) int { return (Pad - n%Pad) % Pad }
+
+func repeatsAHeader(head []byte) (seen http.Header, container bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	containers := 0
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, false
+		}
+		if !strings.EqualFold(name, "headers") {
+			continue
+		}
+		if containers++; containers > 1 {
+			return nil, true
+		}
+		seen = headerValues(value)
+	}
+	for _, values := range seen {
+		if len(values) > 1 {
+			return seen, false
+		}
+	}
+	return nil, false
+}
+
+func headerValues(object []byte) http.Header {
+	dec := json.NewDecoder(bytes.NewReader(object))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil
+	}
+	seen := http.Header{}
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return nil
+		}
+		var value string
+		if dec.Decode(&value) != nil {
+			return nil
+		}
+		seen.Add(name, value)
+	}
+	return seen
+}

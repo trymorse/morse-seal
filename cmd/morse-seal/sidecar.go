@@ -24,7 +24,7 @@ import (
 
 var sealedMethod, sealedPath, _ = strings.Cut(seal.Endpoint, " ")
 
-var e2eeHeaders = []string{"X-E2EE-Version", "X-E2EE-Nonce", "X-E2EE-Timestamp", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Signing-Algo", "X-Encryption-Version", "X-Encrypt-All-Fields", "Ehbp-Encapsulated-Key", "X-Tinfoil-Model", "X-Tinfoil-Max-Output-Tokens"}
+var e2eeHeaders = []string{"X-E2EE-Version", "X-E2EE-Nonce", "X-E2EE-Timestamp", "X-E2EE-Request-Key", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Signing-Algo", "X-Encryption-Version", "X-Encrypt-All-Fields", "Ehbp-Encapsulated-Key", "X-Tinfoil-Model", "X-Tinfoil-Max-Output-Tokens"}
 
 var contentHeaders = append([]string{"Content-Type"}, e2eeHeaders...)
 
@@ -145,6 +145,10 @@ func (s *sidecar) sealed(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seal.MaxBody))
 	if err != nil {
 		refuse(w, http.StatusRequestEntityTooLarge, "request_too_large", err.Error())
+		return
+	}
+	if refusal := seal.CheckE2EEHeaders(r.Header.Values); refusal != nil {
+		refuse(w, http.StatusBadRequest, refusal.Type, refusal.Message)
 		return
 	}
 	e2ee := slices.ContainsFunc(e2eeHeaders, func(name string) bool { return r.Header.Get(name) != "" })

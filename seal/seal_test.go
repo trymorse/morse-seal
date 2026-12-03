@@ -110,19 +110,25 @@ func TestTheInnerPlaintextIsHeldToItsHeadBodyLengthAndZeroPadding(t *testing.T) 
 		t.Errorf("well formed: %+v %q %v", h, body, err)
 	}
 	bad := map[string][]byte{
-		"short":            {0, 0},
-		"head past end":    inner(head, nil, nil)[:len(head)],
-		"body past end":    inner(head, []byte("h"), nil),
-		"nonzero padding":  inner(head, []byte("hi"), []byte{0, 1}),
-		"unknown field":    inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":0,"x":1}`), nil, nil),
-		"two documents":    inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":0}{}`), nil, nil),
-		"negative length":  inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":-1}`), nil, nil),
-		"headers not text": inner([]byte(`{"method":"GET","path":"/","headers":{"A":1},"ts":1,"body_len":0}`), nil, nil),
+		"short":                            {0, 0},
+		"head past end":                    inner(head, nil, nil)[:len(head)],
+		"body past end":                    inner(head, []byte("h"), nil),
+		"nonzero padding":                  inner(head, []byte("hi"), []byte{0, 1}),
+		"unknown field":                    inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":0,"x":1}`), nil, nil),
+		"two documents":                    inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":0}{}`), nil, nil),
+		"negative length":                  inner([]byte(`{"method":"GET","path":"/","headers":{},"ts":1,"body_len":-1}`), nil, nil),
+		"two headers objects in two cases": inner([]byte(`{"method":"GET","path":"/","headers":{"A":"1"},"Headers":{"A":"2"},"ts":1,"body_len":0}`), nil, nil),
+		"two headers objects in the same":  inner([]byte(`{"method":"GET","path":"/","headers":{"A":"1"},"headers":{"B":"2"},"ts":1,"body_len":0}`), nil, nil),
+		"headers not text":                 inner([]byte(`{"method":"GET","path":"/","headers":{"A":1},"ts":1,"body_len":0}`), nil, nil),
 	}
 	for name, b := range bad {
 		if _, _, err := parseInner(b); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
 		}
+	}
+	twice := []byte(`{"method":"GET","path":"/","headers":{"X-E2EE-Nonce":"1","x-e2ee-nonce":"2"},"ts":1,"body_len":0}`)
+	if h, _, err := parseInner(inner(twice, nil, nil)); err != nil || len(h.Seen.Values("X-E2EE-Nonce")) != 2 {
+		t.Errorf("a header named twice: %+v %v, want the head kept with both values in Seen", h, err)
 	}
 }
 

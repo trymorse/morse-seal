@@ -7,6 +7,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,36 +18,47 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	Version  = 1
-	MaxKeys  = 4
-	Pad      = 1024
-	MaxSkew  = 120 * time.Second
-	MaxHead  = 8 << 10
-	Overhead = prefixSize + MaxKeys*entrySize + 4 + MaxHead + Pad + tagSize
+	Version      = 1
+	VersionXWing = 2
+	MaxKeys      = 4
+	Pad          = 1024
+	MaxSkew      = 120 * time.Second
+	MaxHead      = 8 << 10
+	Overhead     = prefixSize + MaxKeys*entrySizeXWing + 4 + MaxHead + Pad + tagSize
 
-	keyIDSize   = 8
-	encSize     = 32
-	cekSize     = 32
-	tagSize     = 16
-	wrappedSize = cekSize + tagSize
-	entrySize   = keyIDSize + encSize + wrappedSize
-	prefixSize  = 2
-	infoCEK     = "morse-seal-v1 cek"
+	XWingPublicKeySize = 1216
+	XWingSeedSize      = 32
+
+	keyIDSize      = 8
+	encSize        = 32
+	encSizeXWing   = 1120
+	cekSize        = 32
+	tagSize        = 16
+	wrappedSize    = cekSize + tagSize
+	entrySize      = keyIDSize + encSize + wrappedSize
+	entrySizeXWing = keyIDSize + encSizeXWing + wrappedSize
+	prefixSize     = 2
+	infoCEK        = "morse-seal-v1 cek"
+	// why: a dev worker restarts with the same keys, so its X-Wing seed is HKDF-SHA256 of the dev key under this info.
+	infoXWingDevKey = "morse-xwing-dev-v1"
 )
 
 var (
 	ErrKeyUnknown   = errors.New("seal: no entry is sealed to this key")
 	ErrInvalid      = errors.New("seal: the sealed request does not open")
 	ErrHeadTooLarge = errors.New("seal: the head is over MaxHead")
+	ErrMixedKeys    = errors.New("seal: the keys are not all X25519 or all X-Wing")
 )
 
 var (
 	kem  = hpke.DHKEM(ecdh.X25519())
+	xkem = hpke.MLKEM768X25519()
 	kdf  = hpke.HKDFSHA256()
 	aead = hpke.AES256GCM()
 )
@@ -69,9 +81,12 @@ func (k *KeyID) UnmarshalText(text []byte) error {
 }
 
 type Identity struct {
-	key hpke.PrivateKey
-	pub []byte
-	id  KeyID
+	key  hpke.PrivateKey
+	pub  []byte
+	id   KeyID
+	xkey hpke.PrivateKey
+	xpub []byte
+	xid  KeyID
 }
 
 func NewIdentity() (*Identity, error) {
@@ -79,7 +94,11 @@ func NewIdentity() (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identityOf(key), nil
+	xkey, err := xkem.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	return identityOf(key, xkey), nil
 }
 
 func IdentityFromKey(privateKey []byte) (*Identity, error) {
@@ -87,17 +106,29 @@ func IdentityFromKey(privateKey []byte) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identityOf(key), nil
+	seed, err := hkdf.Key(sha256.New, privateKey, nil, infoXWingDevKey, XWingSeedSize)
+	if err != nil {
+		return nil, err
+	}
+	xkey, err := xkem.NewPrivateKey(seed)
+	if err != nil {
+		return nil, err
+	}
+	return identityOf(key, xkey), nil
 }
 
-func identityOf(key hpke.PrivateKey) *Identity {
-	pub := key.PublicKey().Bytes()
-	return &Identity{key: key, pub: pub, id: KeyIDOf(pub)}
+func identityOf(key, xkey hpke.PrivateKey) *Identity {
+	pub, xpub := key.PublicKey().Bytes(), xkey.PublicKey().Bytes()
+	return &Identity{key: key, pub: pub, id: KeyIDOf(pub), xkey: xkey, xpub: xpub, xid: KeyIDOf(xpub)}
 }
 
 func (i *Identity) PublicKey() []byte { return bytes.Clone(i.pub) }
 
 func (i *Identity) KeyID() KeyID { return i.id }
+
+func (i *Identity) XWingPublicKey() []byte { return bytes.Clone(i.xpub) }
+
+func (i *Identity) XWingKeyID() KeyID { return i.xid }
 
 type Head struct {
 	Method  string            `json:"method"`
@@ -122,9 +153,10 @@ type wireHead struct {
 
 type Request struct {
 	Head
-	Body []byte
-	CEK  [cekSize]byte
-	Enc  [encSize]byte
+	Body    []byte
+	CEK     [cekSize]byte
+	Enc     [encSize]byte
+	Version byte
 }
 
 func (r Request) Fresh(now, started time.Time) bool {
@@ -132,25 +164,30 @@ func (r Request) Fresh(now, started time.Time) bool {
 	return skew <= int64(MaxSkew/time.Second) && -skew <= int64(MaxSkew/time.Second) && r.TS >= started.Unix()
 }
 
-type entry struct {
+type entryParts struct {
 	id      KeyID
 	enc     []byte
 	wrapped []byte
 }
 
 func (i *Identity) Open(sealed []byte) (Request, error) {
-	if len(sealed) < prefixSize || sealed[0] != Version {
+	if len(sealed) < prefixSize || (sealed[0] != Version && sealed[0] != VersionXWing) {
 		return Request{}, fmt.Errorf("%w: version", ErrInvalid)
 	}
+	version := sealed[0]
+	entry, encLen, id, key := entrySize, encSize, i.id, i.key
+	if version == VersionXWing {
+		entry, encLen, id, key = entrySizeXWing, encSizeXWing, i.xid, i.xkey
+	}
 	count := int(sealed[1])
-	if count < 1 || count > MaxKeys || len(sealed) < prefixSize+count*entrySize {
+	if count < 1 || count > MaxKeys || len(sealed) < prefixSize+count*entry {
 		return Request{}, fmt.Errorf("%w: entries", ErrInvalid)
 	}
-	aad, ct := sealed[:prefixSize+count*entrySize], sealed[prefixSize+count*entrySize:]
-	var own *entry
+	aad, ct := sealed[:prefixSize+count*entry], sealed[prefixSize+count*entry:]
+	var own *entryParts
 	for n := range count {
-		e := parseEntry(aad[prefixSize+n*entrySize:])
-		if e.id == i.id {
+		e := parseEntry(aad[prefixSize+n*entry:], encLen)
+		if e.id == id {
 			own = &e
 			break
 		}
@@ -161,7 +198,7 @@ func (i *Identity) Open(sealed []byte) (Request, error) {
 	if len(ct) < Pad || len(ct)%Pad != 0 {
 		return Request{}, fmt.Errorf("%w: ciphertext length", ErrInvalid)
 	}
-	recipient, err := hpke.NewRecipient(own.enc, i.key, kdf, aead, []byte(infoCEK))
+	recipient, err := hpke.NewRecipient(own.enc, key, kdf, aead, []byte(infoCEK))
 	if err != nil {
 		return Request{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -181,7 +218,12 @@ func (i *Identity) Open(sealed []byte) (Request, error) {
 	if err != nil {
 		return Request{}, err
 	}
-	r := Request{Head: head, Body: body, CEK: [cekSize]byte(cek), Enc: [encSize]byte(own.enc)}
+	r := Request{Head: head, Body: body, CEK: [cekSize]byte(cek), Version: version}
+	if version == VersionXWing {
+		r.Enc = sha256.Sum256(own.enc)
+	} else {
+		r.Enc = [encSize]byte(own.enc)
+	}
 	return r, nil
 }
 
@@ -195,8 +237,8 @@ func contentCipher(cek []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func parseEntry(b []byte) entry {
-	return entry{id: KeyID(b[:keyIDSize]), enc: b[keyIDSize : keyIDSize+encSize], wrapped: b[keyIDSize+encSize : entrySize]}
+func parseEntry(b []byte, encLen int) entryParts {
+	return entryParts{id: KeyID(b[:keyIDSize]), enc: b[keyIDSize : keyIDSize+encLen], wrapped: b[keyIDSize+encLen : keyIDSize+encLen+wrappedSize]}
 }
 
 func parseInner(inner []byte) (Head, []byte, error) {
@@ -232,7 +274,7 @@ func parseInner(inner []byte) (Head, []byte, error) {
 type Inner struct{ buf []byte }
 
 const (
-	innerFront = prefixSize + MaxKeys*entrySize + 4 + MaxHead
+	innerFront = prefixSize + MaxKeys*entrySizeXWing + 4 + MaxHead
 	innerTail  = Pad + tagSize
 )
 
@@ -283,7 +325,11 @@ func Seal(keys [][]byte, head Head, body []byte) ([]byte, [cekSize]byte, error) 
 type wrapper func(publicKey []byte, id KeyID, cek []byte) (enc, wrapped []byte, err error)
 
 func wrapCEK(publicKey []byte, id KeyID, cek []byte) ([]byte, []byte, error) {
-	pk, err := kem.NewPublicKey(publicKey)
+	suite := kem
+	if len(publicKey) == XWingPublicKeySize {
+		suite = xkem
+	}
+	pk, err := suite.NewPublicKey(publicKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -309,15 +355,22 @@ func (i Inner) sealUnder(keys [][]byte, head Head, cek [cekSize]byte, wrap wrapp
 	if i.buf == nil {
 		i.Grow(0)
 	}
-	start := innerFront - 4 - len(headJSON) - prefixSize - len(keys)*entrySize
-	out := append(i.buf[start:start], Version, byte(len(keys)))
+	version, entry, encLen := byte(Version), entrySize, encSize
+	switch {
+	case slices.ContainsFunc(keys, func(k []byte) bool { return len(k) != len(keys[0]) }):
+		return nil, ErrMixedKeys
+	case len(keys[0]) == XWingPublicKeySize:
+		version, entry, encLen = VersionXWing, entrySizeXWing, encSizeXWing
+	}
+	start := innerFront - 4 - len(headJSON) - prefixSize - len(keys)*entry
+	out := append(i.buf[start:start], version, byte(len(keys)))
 	for _, key := range keys {
 		id := KeyIDOf(key)
 		enc, wrapped, err := wrap(key, id, cek[:])
 		if err != nil {
 			return nil, err
 		}
-		if len(enc) != encSize || len(wrapped) != wrappedSize {
+		if len(enc) != encLen || len(wrapped) != wrappedSize {
 			return nil, fmt.Errorf("seal: wrapped a %d-byte enc and a %d-byte key", len(enc), len(wrapped))
 		}
 		out = append(out, id[:]...)

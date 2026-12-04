@@ -25,8 +25,10 @@ import (
 
 const (
 	UserDataPrefix = "morse-proxy-hpke-v1|"
-	MaxAge         = 30 * time.Minute
-	MaxAhead       = 5 * time.Minute
+	// why: user_data is capped at 1024 bytes, so v2 names the X-Wing key (1216 bytes) by the SHA-256 after the X25519 key.
+	UserDataPrefixXWing = "morse-proxy-hpke-v2|"
+	MaxAge              = 30 * time.Minute
+	MaxAhead            = 5 * time.Minute
 
 	RootFingerprint = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
 
@@ -170,11 +172,12 @@ type Expectation struct {
 }
 
 type Key struct {
-	PublicKey []byte
-	TLS       []byte
-	Nonce     []byte
-	IssuedAt  time.Time
-	Pin       Pin
+	PublicKey   []byte
+	XWingSHA256 [32]byte
+	TLS         []byte
+	Nonce       []byte
+	IssuedAt    time.Time
+	Pin         Pin
 }
 
 type sign1 struct {
@@ -242,11 +245,11 @@ func Document(document []byte, expect Expectation) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
-	publicKey, err := KeyInUserData(body.UserData, expect.Environment)
+	publicKey, xwing, err := KeysInUserData(body.UserData, expect.Environment)
 	if err != nil {
 		return Key{}, err
 	}
-	return Key{PublicKey: publicKey, TLS: body.PublicKey, Nonce: body.Nonce, IssuedAt: issuedAt, Pin: pin}, nil
+	return Key{PublicKey: publicKey, XWingSHA256: xwing, TLS: body.PublicKey, Nonce: body.Nonce, IssuedAt: issuedAt, Pin: pin}, nil
 }
 
 func TimestampUnverified(document []byte) (time.Time, error) {
@@ -262,6 +265,11 @@ func TimestampUnverified(document []byte) (time.Time, error) {
 }
 
 func KeyUnverified(document []byte) ([]byte, error) {
+	key, _, err := KeysUnverified(document)
+	return key, err
+}
+
+func KeysUnverified(document []byte) ([]byte, [32]byte, error) {
 	var userData []byte
 	var cose sign1
 	var body payload
@@ -273,11 +281,14 @@ func KeyUnverified(document []byte) ([]byte, error) {
 		userData = standIn.UserData
 	}
 	rest, prefixed := bytes.CutPrefix(userData, []byte(UserDataPrefix))
+	if !prefixed {
+		rest, prefixed = bytes.CutPrefix(userData, []byte(UserDataPrefixXWing))
+	}
 	environment, _, found := bytes.Cut(rest, []byte("|"))
 	if !prefixed || !found {
-		return nil, errors.New("the document's user_data does not name a key")
+		return nil, [32]byte{}, errors.New("the document's user_data does not name a key")
 	}
-	return KeyInUserData(userData, string(environment))
+	return KeysInUserData(userData, string(environment))
 }
 
 func checkChain(leaf *x509.Certificate, bundle [][]byte, root *x509.Certificate, at time.Time) error {
@@ -363,9 +374,19 @@ func checkPCRs(pcrs map[uint][]byte, expect Expectation) (Pin, error) {
 }
 
 func KeyInUserData(userData []byte, environment string) ([]byte, error) {
+	key, _, err := KeysInUserData(userData, environment)
+	return key, err
+}
+
+func KeysInUserData(userData []byte, environment string) ([]byte, [32]byte, error) {
+	var xwing [32]byte
 	prefix := []byte(UserDataPrefix + environment + "|")
-	if len(userData) != len(prefix)+keyBytes || !bytes.Equal(userData[:len(prefix)], prefix) {
-		return nil, fmt.Errorf("user_data does not name a %s key", environment)
+	if len(userData) == len(prefix)+keyBytes && bytes.Equal(userData[:len(prefix)], prefix) {
+		return bytes.Clone(userData[len(prefix):]), xwing, nil
 	}
-	return bytes.Clone(userData[len(prefix):]), nil
+	prefix = []byte(UserDataPrefixXWing + environment + "|")
+	if len(userData) == len(prefix)+2*keyBytes && bytes.Equal(userData[:len(prefix)], prefix) {
+		return bytes.Clone(userData[len(prefix) : len(prefix)+keyBytes]), [32]byte(userData[len(prefix)+keyBytes:]), nil
+	}
+	return nil, xwing, fmt.Errorf("user_data does not name a %s key", environment)
 }

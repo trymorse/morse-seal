@@ -165,10 +165,11 @@ func ParsePins(data []byte) ([]Pin, error) {
 }
 
 type Expectation struct {
-	Environment string
-	Pins        []Pin
-	Root        *x509.Certificate
-	Now         time.Time
+	Environment   string
+	Pins          []Pin
+	Root          *x509.Certificate
+	Now           time.Time
+	SkipFreshness bool
 }
 
 type Key struct {
@@ -238,8 +239,10 @@ func Document(document []byte, expect Expectation) (Key, error) {
 	if err := checkSignature(key, cose); err != nil {
 		return Key{}, err
 	}
-	if err := Fresh(issuedAt, expect.Now); err != nil {
-		return Key{}, err
+	if !expect.SkipFreshness {
+		if err := Fresh(issuedAt, expect.Now); err != nil {
+			return Key{}, err
+		}
 	}
 	pin, err := checkPCRs(body.PCRs, expect)
 	if err != nil {

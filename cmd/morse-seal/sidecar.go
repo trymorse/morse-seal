@@ -26,7 +26,7 @@ var sealedMethod, sealedPath, _ = strings.Cut(seal.Endpoint, " ")
 
 var e2eeHeaders = []string{"X-E2EE-Version", "X-E2EE-Nonce", "X-E2EE-Timestamp", "X-E2EE-Request-Key", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Signing-Algo", "X-Encryption-Version", "X-Encrypt-All-Fields", "Ehbp-Encapsulated-Key", "X-Tinfoil-Model", "X-Tinfoil-Max-Output-Tokens"}
 
-var contentHeaders = append([]string{"Content-Type"}, e2eeHeaders...)
+var contentHeaders = append([]string{"Content-Type", "X-Morse-Receipt-Nonce"}, e2eeHeaders...)
 
 var floorRoutes = []string{"/v1/chat/completions", "/v1/chat/compact"}
 

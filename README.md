@@ -120,12 +120,23 @@ These requests go to Morse without a seal, because Morse answers them without mo
 - **It protects content up to the `tee` tier.** The enclave opens the request. On an `anon` or `private` model the enclave forwards the prompt to the model vendor under Morse's account, and the vendor can read it. On a `tee` model the enclave sends the prompt only to a vendor enclave whose attestation it has checked. An `e2ee` model needs each request sealed to the model's own key, and `morse-seal` does not do that.
 - **It trusts the machine it runs on**, GitHub, and the publisher of `morse-pins`. By default the list follows `main` of `morse-pins`, so the publisher decides which published images you trust, including whether a revoked image is revoked. The source check means every image you trust has public source. The log names the `morse-pins` commit of each image you trusted. To move to a new list only when you choose, pass `--pins-commit`.
 
+## Verify a receipt bundle
+
+To verify a downloaded per-message receipt bundle offline:
+
+```sh
+morse-seal verify-receipt --pins enclave_pins.json receipt-bundle.json
+```
+
+`verify-receipt [--env prod|dev] --pins <file> [--dev] <bundle.json>` checks the AWS Nitro root chain and pinned image PCRs in `--pins`, confirms the enclave's Ed25519 receipt key is bound to the document via NSM `nonce`, and verifies the Ed25519 signature over the JCS-canonicalized receipt. `--pins` is required (except with `--dev` for local stand-in bundles).
+
 ## Use the Go packages
 
-The verifier and the seal are Go packages you can import without the sidecar:
+The verifier, seal, and receipt verifier are Go packages you can import without the sidecar:
 
 - `github.com/trymorse/morse-seal/verify` checks a Morse attestation document and returns the key it binds.
 - `github.com/trymorse/morse-seal/seal` seals a request to those keys and opens the sealed reply.
+- `github.com/trymorse/morse-seal/morsereceipt` verifies Morse enclave per-message receipts and offline receipt bundles.
 
 ```go
 pins, err := verify.ParsePins(data)

@@ -57,6 +57,9 @@ func (u unprinted) Set(v string) error {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "verify-receipt" {
+		os.Exit(runVerifyReceipt(os.Args[2:]))
+	}
 	o := options{pinsRepo: defaultPinsRepo, pinsRaw: defaultPinsRaw, pinsAPI: defaultPinsAPI}
 	flag.StringVar(&o.listen, "listen", defaultListen, "address to serve the OpenAI API on")
 	flag.StringVar(&o.upstream, "upstream", defaultUpstream, "the Morse proxy")

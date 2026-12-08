@@ -291,6 +291,37 @@ func KeysUnverified(document []byte) ([]byte, [32]byte, error) {
 	return KeysInUserData(userData, string(environment))
 }
 
+func NonceUnverified(document []byte) ([]byte, error) {
+	var cose sign1
+	var body payload
+	var standIn standInDocument
+	switch {
+	case cbor.Unmarshal(document, &cose) == nil && cose.Payload != nil && cbor.Unmarshal(cose.Payload, &body) == nil:
+		if len(body.Nonce) == 0 {
+			return nil, errors.New("the document carries no nonce")
+		}
+		return body.Nonce, nil
+	case json.Unmarshal(document, &standIn) == nil && standIn.Object == standInObject:
+		if len(standIn.Nonce) == 0 {
+			return nil, errors.New("the stand-in document carries no nonce")
+		}
+		return standIn.Nonce, nil
+	}
+	return nil, errors.New("the document is neither a COSE_Sign1 nor a stand-in")
+}
+
+func PCR0Unverified(document []byte) (string, error) {
+	var cose sign1
+	var body payload
+	if cbor.Unmarshal(document, &cose) == nil && cose.Payload != nil && cbor.Unmarshal(cose.Payload, &body) == nil {
+		if len(body.PCRs[0]) == 48 {
+			return hex.EncodeToString(body.PCRs[0]), nil
+		}
+		return "", errors.New("the document carries no 48-byte PCR0")
+	}
+	return "", errors.New("the document is not a COSE_Sign1")
+}
+
 func checkChain(leaf *x509.Certificate, bundle [][]byte, root *x509.Certificate, at time.Time) error {
 	chain := []*x509.Certificate{root}
 	for _, der := range bundle[1:] {

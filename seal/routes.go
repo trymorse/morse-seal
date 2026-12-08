@@ -7,6 +7,9 @@ const (
 	DoorClientAddress = "Door-Client-Address"
 	DoorHost          = "Door-Host"
 	DoorSealed        = "Door-Sealed"
+	DoorHandoff       = "Door-Handoff"
+	DoorDirect        = "Door-Direct"
+	DoorDirectServed  = "Door-Direct-Served"
 )
 
 type Route struct {
@@ -40,6 +43,8 @@ var Routes = []Route{
 	{Pattern: "GET /v1/models"},
 	{Pattern: "GET /v1/models/{id...}"},
 	{Pattern: "GET /v1/catalog"},
+	{Pattern: "GET /v1/speeds"},
+	{Pattern: "GET /v1/speeds/{id...}"},
 	{Pattern: "GET /v1/attestation"},
 	{Pattern: "GET /v1/receipts/{id}"},
 	{Pattern: "GET /v1/videos/{id}"},

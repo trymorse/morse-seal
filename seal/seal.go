@@ -264,11 +264,13 @@ func parseInner(inner []byte) (Head, []byte, error) {
 		return Head{}, nil, fmt.Errorf("%w: body length", ErrInvalid)
 	}
 	body, padding := rest[:head.BodyLen], rest[head.BodyLen:]
-	if bytes.ContainsFunc(padding, func(r rune) bool { return r != 0 }) {
-		return Head{}, nil, fmt.Errorf("%w: padding", ErrInvalid)
+	for _, b := range padding {
+		if b != 0 {
+			return Head{}, nil, fmt.Errorf("%w: padding", ErrInvalid)
+		}
 	}
 	head.Head.Seen = repeated
-	return head.Head, bytes.Clone(body), nil
+	return head.Head, body[:len(body):len(body)], nil
 }
 
 type Inner struct{ buf []byte }

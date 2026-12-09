@@ -28,7 +28,15 @@ var e2eeHeaders = []string{"X-E2EE-Version", "X-E2EE-Nonce", "X-E2EE-Timestamp",
 
 var contentHeaders = append([]string{"Content-Type", "X-Morse-Receipt-Nonce"}, e2eeHeaders...)
 
-var floorRoutes = []string{"/v1/chat/completions", "/v1/chat/compact"}
+var floorRoutes = []string{
+	"/v1/chat/completions",
+	"/v1/chat/compact",
+	"/v1/messages",
+	"/v1/responses",
+	"/v1/messages/count_tokens",
+}
+
+const tokenCountRoute = "/v1/messages/count_tokens"
 
 // headerPrivacyVeil is the reply header in which the enclave says it veiled a chat.
 const headerPrivacyVeil = "X-Privacy-Veil"
@@ -135,11 +143,11 @@ func (s *sidecar) forward(w http.ResponseWriter, r *http.Request) {
 func (s *sidecar) sealed(w http.ResponseWriter, r *http.Request) {
 	chat := r.Method == http.MethodPost && slices.Contains(floorRoutes, r.URL.Path)
 	if s.floor != "" && !chat {
-		refuse(w, http.StatusBadRequest, "floor_unsupported_route", fmt.Sprintf("--floor sets provider.min_privacy only on POST %s, so morse-seal refuses %s %s rather than send it without the floor; run a sidecar without --floor for it", strings.Join(floorRoutes, " and "), r.Method, r.URL.Path))
+		refuse(w, http.StatusBadRequest, "floor_unsupported_route", fmt.Sprintf("--floor sets provider.min_privacy only on POST %s, so morse-seal refuses %s %s rather than send it without the floor; run a sidecar without --floor for it", strings.Join(floorRoutes, ", "), r.Method, r.URL.Path))
 		return
 	}
 	if s.privacyVeil && !chat {
-		refuse(w, http.StatusBadRequest, "privacy_veil_not_applicable", fmt.Sprintf("--privacy-veil asks for the Privacy Veil only on POST %s, so morse-seal refuses %s %s rather than send it unveiled; run a sidecar without --privacy-veil for it", strings.Join(floorRoutes, " and "), r.Method, r.URL.Path))
+		refuse(w, http.StatusBadRequest, "privacy_veil_not_applicable", fmt.Sprintf("--privacy-veil asks for the Privacy Veil only on POST %s, so morse-seal refuses %s %s rather than send it unveiled; run a sidecar without --privacy-veil for it", strings.Join(floorRoutes, ", "), r.Method, r.URL.Path))
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seal.MaxBody))
@@ -195,6 +203,19 @@ func (s *sidecar) sealed(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("%s %s -> %d refused in the clear", r.Method, r.URL.Path, resp.StatusCode)
 		copyHeaders(w.Header(), resp.Header)
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" && w.Header().Get("anthropic-ratelimit-requests-limit") == "" {
+			if limit := w.Header().Get("X-Ratelimit-Limit-Requests"); limit != "" {
+				w.Header().Set("anthropic-ratelimit-requests-limit", limit)
+				if remaining := w.Header().Get("X-Ratelimit-Remaining-Requests"); remaining != "" {
+					w.Header().Set("anthropic-ratelimit-requests-remaining", remaining)
+				}
+				if reset := w.Header().Get("X-Ratelimit-Reset-Requests"); reset != "" {
+					if d, err := time.ParseDuration(reset); err == nil {
+						w.Header().Set("anthropic-ratelimit-requests-reset", s.now().Add(max(d, 0)).UTC().Format(time.RFC3339))
+					}
+				}
+			}
+		}
 		w.WriteHeader(resp.StatusCode)
 		stream(w, resp.Body)
 		return
@@ -204,14 +225,20 @@ func (s *sidecar) sealed(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadGateway, "sealed_reply_invalid", "the proxy's sealed reply does not open: "+err.Error())
 		return
 	}
-	if veilOn(head.PrivacyVeil) && reply.Head.Status < http.StatusMultipleChoices && !veilApplied(reply.Head.Headers.Get(headerPrivacyVeil)) {
+	// why: count_tokens counts inside the enclave without calling an upstream vendor, so its reply carries no X-Privacy-Veil header.
+	if veilOn(head.PrivacyVeil) && r.URL.Path != tokenCountRoute && reply.Head.Status < http.StatusMultipleChoices && !veilApplied(reply.Head.Headers.Get(headerPrivacyVeil)) {
 		log.Printf("%s %s -> %d sealed without the Privacy Veil, refused", r.Method, r.URL.Path, reply.Head.Status)
 		refuse(w, http.StatusBadGateway, "privacy_veil_missing", "the enclave answered a chat that asked for the Privacy Veil without "+headerPrivacyVeil+": applied, so morse-seal withholds its reply; the vendor may have read the chat as written")
 		return
 	}
 	log.Printf("%s %s -> %d sealed", r.Method, r.URL.Path, reply.Head.Status)
 	copyHeaders(w.Header(), reply.Head.Headers)
-	for _, name := range []string{"X-Request-Id", "X-Funding", "X-Output-Limited"} {
+	for _, name := range []string{
+		"X-Request-Id", "Request-Id", "X-Funding", "X-Output-Limited", "X-Morse-Cost",
+		"X-Ratelimit-Limit-Requests", "X-Ratelimit-Remaining-Requests", "X-Ratelimit-Reset-Requests",
+		"X-Ratelimit-Limit-Concurrency", "X-Ratelimit-Remaining-Concurrency",
+		"Anthropic-Ratelimit-Requests-Limit", "Anthropic-Ratelimit-Requests-Remaining", "Anthropic-Ratelimit-Requests-Reset",
+	} {
 		if value := resp.Header.Get(name); value != "" {
 			w.Header().Set(name, value)
 		}

@@ -103,12 +103,22 @@ func (r *relay) sealed(w http.ResponseWriter, req *http.Request) {
 	}
 	if refuseClear != 0 {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Ratelimit-Limit-Requests", "600")
+		w.Header().Set("X-Ratelimit-Remaining-Requests", "0")
+		w.Header().Set("X-Ratelimit-Reset-Requests", "3s")
+		w.Header().Set("X-Ratelimit-Limit-Concurrency", "10")
+		w.Header().Set("X-Ratelimit-Remaining-Concurrency", "0")
 		w.WriteHeader(refuseClear)
 		io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"}}`)
 		return
 	}
 	w.Header().Set("Content-Type", seal.ContentType)
 	w.Header().Set("X-Request-Id", "req_123")
+	w.Header().Set("X-Ratelimit-Limit-Concurrency", "10")
+	w.Header().Set("X-Ratelimit-Remaining-Concurrency", "9")
+	w.Header().Set("Anthropic-Ratelimit-Requests-Limit", "600")
+	w.Header().Set("Anthropic-Ratelimit-Requests-Remaining", "59")
+	w.Header().Set("Anthropic-Ratelimit-Requests-Reset", "2026-12-09T07:15:03Z")
 	w.WriteHeader(http.StatusOK)
 	g := &gate{w: w}
 	flushed := make(chan struct{}, 8)
@@ -198,7 +208,10 @@ func TestAChatIsSealedWithTheFloorAndItsStreamedReplyOpened(t *testing.T) {
 	r, relayServer := newRelay(t)
 	sidecar := startSidecar(t, relayServer.URL, "dev", "tee", true)
 	resp, body := post(t, sidecar.URL, "/v1/chat/completions?x=1", chat)
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("X-Request-Id") != "req_123" {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("X-Request-Id") != "req_123" ||
+		resp.Header.Get("X-Ratelimit-Limit-Concurrency") != "10" || resp.Header.Get("X-Ratelimit-Remaining-Concurrency") != "9" ||
+		resp.Header.Get("Anthropic-Ratelimit-Requests-Limit") != "600" || resp.Header.Get("Anthropic-Ratelimit-Requests-Remaining") != "59" ||
+		resp.Header.Get("Anthropic-Ratelimit-Requests-Reset") != "2026-12-09T07:15:03Z" {
 		t.Fatalf("status %d, headers %v", resp.StatusCode, resp.Header)
 	}
 	if !strings.Contains(body, `"content":"hel"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
@@ -497,7 +510,7 @@ func TestARequestFromAWebPageOrAForeignHostIsRefused(t *testing.T) {
 func TestTheFloorRefusesRoutesItCannotCover(t *testing.T) {
 	r, relayServer := newRelay(t)
 	sidecar := startSidecar(t, relayServer.URL, "dev", "tee", true)
-	for _, path := range []string{"/v1/images/generations", "/v1/search", "/v1/responses"} {
+	for _, path := range []string{"/v1/images/generations", "/v1/search", "/v1/videos"} {
 		resp, body := post(t, sidecar.URL, path, `{"model":"stub","prompt":"secret"}`)
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "floor_unsupported_route") {
 			t.Errorf("%s: %d %s", path, resp.StatusCode, body)
@@ -505,6 +518,76 @@ func TestTheFloorRefusesRoutesItCannotCover(t *testing.T) {
 	}
 	if len(r.opened) != 0 {
 		t.Fatalf("%d unfloored requests were sealed", len(r.opened))
+	}
+}
+
+func assertMultiDialectSealed(t *testing.T, opened seal.Request, wantPath string) {
+	t.Helper()
+	if opened.Path != wantPath {
+		t.Errorf("path %q, want %q", opened.Path, wantPath)
+	}
+	if string(opened.PrivacyVeil) != "true" || opened.PrivacyVeilPartition == "" {
+		t.Errorf("%s: PrivacyVeil=%s partition=%q, want true and non-empty partition", wantPath, opened.PrivacyVeil, opened.PrivacyVeilPartition)
+	}
+	var parsed struct {
+		Provider struct {
+			MinPrivacy string `json:"min_privacy"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(opened.Body, &parsed); err != nil || parsed.Provider.MinPrivacy != "tee" {
+		t.Errorf("%s: inner body %s, want provider.min_privacy=tee", wantPath, opened.Body)
+	}
+}
+
+func TestMultiDialectRoutesReceiveFloorAndPrivacyVeil(t *testing.T) {
+	r, relayServer := newRelay(t)
+	s, err := configure(options{upstream: relayServer.URL, key: "sk_test", pins: writePins(t), env: "dev", floor: "tee", dev: true, privacyVeil: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar := httptest.NewServer(s)
+	t.Cleanup(sidecar.Close)
+
+	cases := []struct {
+		path, body, veiled string
+	}{
+		{"/v1/messages", `{"model":"stub","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, "applied"},
+		{"/v1/responses", `{"model":"stub","input":"hi"}`, "applied"},
+		{"/v1/messages/count_tokens", `{"model":"stub","messages":[{"role":"user","content":"hi"}]}`, ""},
+	}
+	for _, tc := range cases {
+		r.mu.Lock()
+		r.veiled = tc.veiled
+		r.mu.Unlock()
+		if resp, out := post(t, sidecar.URL, tc.path, tc.body); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: got %d %s, want 200", tc.path, resp.StatusCode, out)
+		}
+	}
+	if len(r.opened) != len(cases) {
+		t.Fatalf("opened %d requests, want %d", len(r.opened), len(cases))
+	}
+	for i, tc := range cases {
+		assertMultiDialectSealed(t, r.opened[i], tc.path)
+	}
+	if r.opened[1].PrivacyVeilPartition != r.opened[0].PrivacyVeilPartition || r.opened[2].PrivacyVeilPartition != r.opened[0].PrivacyVeilPartition {
+		t.Errorf("partitions differed across multi-dialect requests in one sidecar")
+	}
+}
+
+func TestMultiDialectRoutesWithholdUnveiledReplies(t *testing.T) {
+	_, relayServer := newRelay(t)
+	s, err := configure(options{upstream: relayServer.URL, key: "sk_test", pins: writePins(t), env: "dev", floor: "tee", dev: true, privacyVeil: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar := httptest.NewServer(s)
+	t.Cleanup(sidecar.Close)
+
+	for _, path := range []string{"/v1/messages", "/v1/responses"} {
+		resp, out := post(t, sidecar.URL, path, `{"model":"stub","input":"hi"}`)
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(out, "privacy_veil_missing") {
+			t.Errorf("%s without X-Privacy-Veil: got %d %s, want 502 privacy_veil_missing", path, resp.StatusCode, out)
+		}
 	}
 }
 
@@ -698,5 +781,24 @@ func TestTheKeyFlagNeverPrintsItsValueInHelp(t *testing.T) {
 	}
 	if err := fs.Parse([]string{"-key", "sk_morse_from_the_flag"}); err != nil || key != "sk_morse_from_the_flag" {
 		t.Errorf("-key: key %q, err %v; want the flag's", key, err)
+	}
+}
+
+func TestClearMessages429MirrorsAnthropicRateLimitHeaders(t *testing.T) {
+	r, relayServer := newRelay(t)
+	r.mu.Lock()
+	r.refuseClear = http.StatusTooManyRequests
+	r.mu.Unlock()
+	sidecar := startSidecar(t, relayServer.URL, "dev", "", true)
+	resp, _ := post(t, sidecar.URL, "/v1/messages", chat)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status %d, want 429", resp.StatusCode)
+	}
+	if resp.Header.Get("Anthropic-Ratelimit-Requests-Limit") != "600" ||
+		resp.Header.Get("Anthropic-Ratelimit-Requests-Remaining") != "0" ||
+		resp.Header.Get("Anthropic-Ratelimit-Requests-Reset") == "" ||
+		resp.Header.Get("X-Ratelimit-Limit-Concurrency") != "10" ||
+		resp.Header.Get("X-Ratelimit-Remaining-Concurrency") != "0" {
+		t.Fatalf("headers %v, want mirrored anthropic rate limit and concurrency headers", resp.Header)
 	}
 }

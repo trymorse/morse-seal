@@ -10,6 +10,7 @@ const (
 	DoorHandoff       = "Door-Handoff"
 	DoorDirect        = "Door-Direct"
 	DoorDirectServed  = "Door-Direct-Served"
+	DoorPhalaV21      = "Door-Phala-V21"
 )
 
 type Route struct {

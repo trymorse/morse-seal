@@ -301,3 +301,16 @@ func TestAFrameSizePastTheFormatIsRefusedBeforeItIsRead(t *testing.T) {
 		t.Errorf("the largest frame the format allows read as %v, want its bytes read and ErrTruncated", err)
 	}
 }
+
+func TestAllowedRelayReplyHeader(t *testing.T) {
+	for _, allowed := range []string{"X-Request-Id", "x-funding", "X-Morse-Version", "Cache-Control", "Retry-After", "Anthropic-Ratelimit-Requests-Limit"} {
+		if !AllowedRelayReplyHeader(allowed) {
+			t.Errorf("AllowedRelayReplyHeader(%q) = false, want true", allowed)
+		}
+	}
+	for _, blocked := range []string{"X-Privacy-Veil", "Content-Length", "Content-Type", "Set-Cookie", "X-E2EE-Applied", "Door-Direct", "X-Morse-Receipt-Id"} {
+		if AllowedRelayReplyHeader(blocked) {
+			t.Errorf("AllowedRelayReplyHeader(%q) = true, want false", blocked)
+		}
+	}
+}

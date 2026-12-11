@@ -5,7 +5,10 @@ import (
 	"time"
 )
 
-const ReplayWindow = 2 * MaxSkew
+// why: Fresh compares whole seconds, so a request admitted with its ts MaxSkew ahead of the clock's second stays fresh
+// to the end of the second 2*MaxSkew later, up to a second past 2*MaxSkew. The extra second leaves no moment where a
+// copy is still fresh and its enc already forgotten.
+const ReplayWindow = 2*MaxSkew + time.Second
 
 const pruneReplaysEvery = 10 * time.Second
 

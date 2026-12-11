@@ -237,6 +237,8 @@ func (s *sidecar) sealed(w http.ResponseWriter, r *http.Request) {
 		"X-Request-Id", "Request-Id", "X-Funding", "X-Output-Limited", "X-Morse-Cost",
 		"X-Ratelimit-Limit-Requests", "X-Ratelimit-Remaining-Requests", "X-Ratelimit-Reset-Requests",
 		"X-Ratelimit-Limit-Concurrency", "X-Ratelimit-Remaining-Concurrency",
+		"X-Ratelimit-Limit-Input-Tokens", "X-Ratelimit-Remaining-Input-Tokens", "X-Ratelimit-Reset-Input-Tokens",
+		"X-Ratelimit-Limit-Output-Tokens", "X-Ratelimit-Remaining-Output-Tokens", "X-Ratelimit-Reset-Output-Tokens",
 		"Anthropic-Ratelimit-Requests-Limit", "Anthropic-Ratelimit-Requests-Remaining", "Anthropic-Ratelimit-Requests-Reset",
 	} {
 		if value := resp.Header.Get(name); value != "" {

@@ -241,10 +241,8 @@ func parseEntry(b []byte, encLen int) entryParts {
 	return entryParts{id: KeyID(b[:keyIDSize]), enc: b[keyIDSize : keyIDSize+encLen], wrapped: b[keyIDSize+encLen : keyIDSize+encLen+wrappedSize]}
 }
 
+// why: Open refuses a ciphertext shorter than Pad, so inner holds at least Pad less the 16-byte tag, never under 4.
 func parseInner(inner []byte) (Head, []byte, error) {
-	if len(inner) < 4 {
-		return Head{}, nil, fmt.Errorf("%w: inner length", ErrInvalid)
-	}
 	headLen := int(binary.BigEndian.Uint32(inner))
 	if headLen > len(inner)-4 || headLen > MaxHead {
 		return Head{}, nil, fmt.Errorf("%w: head length", ErrInvalid)

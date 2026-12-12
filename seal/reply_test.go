@@ -291,7 +291,7 @@ func TestAFrameSizePastTheFormatIsRefusedBeforeItIsRead(t *testing.T) {
 		wire := binary.BigEndian.AppendUint32(bytes.Clone(salt), size)
 		r := &countingReader{r: bytes.NewReader(append(wire, make([]byte, 2*maxFrameSize)...))}
 		var err error
-		allocated := allocatedBy(func() { _, err = OpenReply(r, cek) })
+		allocated := seededAllocatedBy(func() { _, err = OpenReply(r, cek) })
 		if !errors.Is(err, ErrInvalid) || r.read > saltSize+4 || allocated > 64<<10 {
 			t.Errorf("%s: %v after reading %d bytes and allocating %d KiB; want ErrInvalid on the size alone, since a relay could otherwise make the door allocate 4 GiB before authenticating a byte", name, err, r.read, allocated>>10)
 		}

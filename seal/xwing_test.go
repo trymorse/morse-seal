@@ -41,7 +41,7 @@ func TestSeededRequestsOpenUnderTheirSuiteAndAreRefusedUnderEveryOtherKey(t *tes
 		var ids []*Identity
 		var keys [][]byte
 		for range count {
-			id := newIdentity(t)
+			id := newSeededIdentity(t)
 			ids = append(ids, id)
 			if xwing {
 				keys = append(keys, id.XWingPublicKey())
@@ -53,7 +53,7 @@ func TestSeededRequestsOpenUnderTheirSuiteAndAreRefusedUnderEveryOtherKey(t *tes
 			t.Helper()
 			t.Errorf("seed %d (xwing %t, %d keys, %d-byte body): %s; replay with MORSE_SEAL_SEED=%d go test ./internal/seal -run TestSeededRequests", n, xwing, count, len(body), fmt.Sprintf(format, args...), n)
 		}
-		sealed, cek, err := Seal(keys, chatHead, body)
+		sealed, cek, err := Seal(keys, seededChatHead, body)
 		if err != nil {
 			fail("seal: %v", err)
 			continue
@@ -67,11 +67,11 @@ func TestSeededRequestsOpenUnderTheirSuiteAndAreRefusedUnderEveryOtherKey(t *tes
 		}
 		for _, id := range ids {
 			r, err := id.Open(sealed)
-			if err != nil || !bytes.Equal(r.Body, body) || r.CEK != cek || r.Version != wantVersion || r.Path != chatHead.Path {
+			if err != nil || !bytes.Equal(r.Body, body) || r.CEK != cek || r.Version != wantVersion || r.Path != seededChatHead.Path {
 				fail("a recipient opened %v with %v", r.Version, err)
 			}
 		}
-		if _, err := newIdentity(t).Open(sealed); !errors.Is(err, ErrKeyUnknown) {
+		if _, err := newSeededIdentity(t).Open(sealed); !errors.Is(err, ErrKeyUnknown) {
 			fail("a stranger's key opened it: %v", err)
 		}
 		for at := range sealed {
@@ -88,28 +88,28 @@ func TestSeededRequestsOpenUnderTheirSuiteAndAreRefusedUnderEveryOtherKey(t *tes
 }
 
 func TestKeysOfBothSuitesInOneRequestAreRefused(t *testing.T) {
-	id := newIdentity(t)
+	id := newSeededIdentity(t)
 	for name, keys := range map[string][][]byte{
 		"x25519 then x-wing": {id.PublicKey(), id.XWingPublicKey()},
 		"x-wing then x25519": {id.XWingPublicKey(), id.PublicKey()},
 		"a odd key length":   {id.PublicKey(), id.PublicKey()[:31]},
 	} {
-		if sealed, _, err := Seal(keys, chatHead, []byte("hi")); err == nil || sealed != nil {
+		if sealed, _, err := Seal(keys, seededChatHead, []byte("hi")); err == nil || sealed != nil {
 			t.Errorf("%s: sealed %d bytes, %v", name, len(sealed), err)
 		}
 	}
-	if _, _, err := Seal([][]byte{id.PublicKey(), id.XWingPublicKey()}, chatHead, nil); !errors.Is(err, ErrMixedKeys) {
+	if _, _, err := Seal([][]byte{id.PublicKey(), id.XWingPublicKey()}, seededChatHead, nil); !errors.Is(err, ErrMixedKeys) {
 		t.Errorf("a mixed set is refused with %v, want ErrMixedKeys", err)
 	}
 }
 
 func TestAnIdentityOpensVersionOneWithItsX25519KeyAndVersionTwoWithItsXWingKeyAndNeitherWithTheOther(t *testing.T) {
-	id := newIdentity(t)
-	v1, _, err := Seal([][]byte{id.PublicKey()}, chatHead, []byte("one"))
+	id := newSeededIdentity(t)
+	v1, _, err := Seal([][]byte{id.PublicKey()}, seededChatHead, []byte("one"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, _, err := Seal([][]byte{id.XWingPublicKey()}, chatHead, []byte("two"))
+	v2, _, err := Seal([][]byte{id.XWingPublicKey()}, seededChatHead, []byte("two"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestAnIdentityOpensVersionOneWithItsX25519KeyAndVersionTwoWithItsXWingKeyAn
 	if v1[0] != 1 || v2[0] != 2 {
 		t.Errorf("versions %d and %d, want 1 and 2", v1[0], v2[0])
 	}
-	other := newIdentity(t)
+	other := newSeededIdentity(t)
 	for name, sealed := range map[string][]byte{"version 1": v1, "version 2": v2} {
 		if _, err := other.Open(sealed); !errors.Is(err, ErrKeyUnknown) {
 			t.Errorf("%s to another identity: %v, want ErrKeyUnknown", name, err)
@@ -157,10 +157,10 @@ func TestADevKeyFixesBothKeysAndDerivesTheXWingSeedByHKDF(t *testing.T) {
 func TestTheOverheadCoversAFullVersionTwoRequest(t *testing.T) {
 	var keys [][]byte
 	for range MaxKeys {
-		keys = append(keys, newIdentity(t).XWingPublicKey())
+		keys = append(keys, newSeededIdentity(t).XWingPublicKey())
 	}
 	body := bytes.Repeat([]byte("x"), 70000)
-	head := chatHead
+	head := seededChatHead
 	head.Headers = map[string]string{"X-Pad": string(bytes.Repeat([]byte("h"), MaxHead-300))}
 	sealed, _, err := Seal(keys, head, body)
 	if err != nil || len(sealed) > len(body)+Overhead {

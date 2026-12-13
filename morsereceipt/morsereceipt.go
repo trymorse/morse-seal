@@ -225,7 +225,6 @@ func newSigner(environment string, priv ed25519.PrivateKey, pub ed25519.PublicKe
 	}, nil
 }
 
-func (s *Signer) Environment() string          { return s.environment }
 func (s *Signer) KeyID() string                { return s.keyID }
 func (s *Signer) PublicKey() ed25519.PublicKey { return bytes.Clone(s.pub) }
 func (s *Signer) Nonce() []byte                { return bytes.Clone(s.nonce[:]) }

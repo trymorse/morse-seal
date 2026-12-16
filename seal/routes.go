@@ -1,17 +1,18 @@
 package seal
 
 const (
-	MaxBody           = 32 << 20
-	Endpoint          = "POST /v1/sealed"
-	ContentType       = "application/morse-sealed"
-	DoorClientAddress = "Door-Client-Address"
-	DoorHost          = "Door-Host"
-	DoorSealed        = "Door-Sealed"
-	DoorHandoff       = "Door-Handoff"
-	DoorDirect        = "Door-Direct"
-	DoorDirectServed  = "Door-Direct-Served"
-	DoorPhalaV21      = "Door-Phala-V21"
-	DoorKeySettings   = "Door-Key-Settings"
+	MaxBody              = 32 << 20
+	Endpoint             = "POST /v1/sealed"
+	ContentType          = "application/morse-sealed"
+	DoorClientAddress    = "Door-Client-Address"
+	DoorHost             = "Door-Host"
+	DoorSealed           = "Door-Sealed"
+	DoorHandoff          = "Door-Handoff"
+	DoorDirect           = "Door-Direct"
+	DoorDirectServed     = "Door-Direct-Served"
+	DoorPhalaV21         = "Door-Phala-V21"
+	DoorKeySettings      = "Door-Key-Settings"
+	DoorUltraPodSettings = "Door-Ultra-Pod-Settings"
 )
 
 type Route struct {
@@ -22,6 +23,7 @@ type Route struct {
 var Routes = []Route{
 	{Pattern: "POST /v1/chat/completions", Sealed: true},
 	{Pattern: "POST /v1/chat/compact", Sealed: true},
+	{Pattern: "POST /v1/chat/tag", Sealed: true},
 	{Pattern: "POST /v1/messages", Sealed: true},
 	{Pattern: "POST /v1/messages/count_tokens", Sealed: true},
 	{Pattern: "POST /v1/responses", Sealed: true},

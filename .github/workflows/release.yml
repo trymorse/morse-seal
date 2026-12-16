@@ -40,6 +40,9 @@ jobs:
 
   image:
     runs-on: ubuntu-24.04
+    # why: the ghcr environment's required reviewer, someone other than whoever pushed the tag, approves each image
+    # before it reaches ghcr.io/trymorse/morse-seal.
+    environment: ghcr
     permissions:
       contents: read
       packages: write
@@ -48,6 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -66,11 +70,51 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ steps.name.outputs.image }}:${{ github.ref_name }}
-            ${{ steps.name.outputs.image }}:latest
+          tags: ${{ steps.name.outputs.image }}:${{ github.ref_name }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  # why: each image waits for its own approval, so releases can finish out of order. One promotion runs at a time and
+  # points latest at the newest release whose image is published, read fresh from the tags and the registry, so an
+  # older release approved after a newer one leaves latest on the newer. A waiting promotion that a later one replaces
+  # loses nothing, since the later one starts after its image was published.
+  latest:
+    needs: image
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: latest
+      cancel-in-progress: false
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - env:
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          image=ghcr.io/${REPOSITORY,,}
+          tags=$(git ls-remote --tags --refs "https://github.com/$REPOSITORY.git" 'v*' | sed 's|.*refs/tags/||' | sort -rV)
+          for tag in $tags; do
+            if read=$(docker buildx imagetools inspect "$image:$tag" 2>&1); then
+              docker buildx imagetools create -t "$image:latest" "$image:$tag"
+              echo "::notice::latest is $tag"
+              exit 0
+            fi
+            # why: only a newer image the registry says is absent is passed over; any other failed read could hide the
+            # image latest already points at, so latest stays where it is.
+            if [[ $read != *"$image:$tag: not found"* ]]; then
+              echo "::error::could not read $image:$tag, so latest stays where it is: $read"
+              exit 1
+            fi
+            [ "$tag" != "$TAG" ] || break
+          done
+          echo "::error::no published image from $TAG or newer, though this run pushed $TAG"
+          exit 1

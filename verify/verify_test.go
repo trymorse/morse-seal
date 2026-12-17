@@ -216,6 +216,7 @@ func refused(t *testing.T, err error, want string) {
 }
 
 func TestPinsTheAWSNitroRootByTheFingerprintAWSPublishes(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256(verify.Root.Raw)
 	if hex.EncodeToString(sum[:]) != verify.RootFingerprint || verify.Root.Subject.CommonName != "aws.nitro-enclaves" {
 		t.Fatalf("root %s has fingerprint %x", verify.Root.Subject, sum)
@@ -223,6 +224,7 @@ func TestPinsTheAWSNitroRootByTheFingerprintAWSPublishes(t *testing.T) {
 }
 
 func TestAStandInAnnouncesItselfCarriesItsKeyAndRefusesEveryOtherDocument(t *testing.T) {
+	t.Parallel()
 	publicKey, spki := bytes.Repeat([]byte{7}, 32), someSPKI(elliptic.P256())
 	issuedAt := time.UnixMilli(time.Now().UnixMilli())
 	document := verify.StandIn{Environment: "dev", PublicKey: publicKey, TLS: spki, IssuedAt: issuedAt}.Document()
@@ -250,6 +252,7 @@ func TestAStandInAnnouncesItselfCarriesItsKeyAndRefusesEveryOtherDocument(t *tes
 }
 
 func TestParsePinsRefusesAnAllZeroEntryAndMalformedPins(t *testing.T) {
+	t.Parallel()
 	zero := strings.Repeat("0", 96)
 	good := `[{"commit":"c0ffee","version":"v1","environment":"dev","pcr0":"` + pcr.pcr0 + `","pcr1":"` + pcr.pcr1 + `","pcr2":"` + pcr.pcr2 + `","built_at":"2026-10-01T00:00:00Z","revoked":false}]`
 	pins, err := verify.ParsePins([]byte(good))
@@ -277,6 +280,7 @@ func TestParsePinsRefusesAnAllZeroEntryAndMalformedPins(t *testing.T) {
 }
 
 func TestParsePinsReadsMorsePinsPublicFormatAndRefusesAMixOfBoth(t *testing.T) {
+	t.Parallel()
 	public := `[{"tag":"v2026.11.0","environment":"prod","pcr0":"` + pcr.pcr0 + `","pcr1":"` + pcr.pcr1 + `","pcr2":"` + pcr.pcr2 + `","built_at":"2026-11-02T00:30:17Z","revoked":false}]`
 	pins, err := verify.ParsePins([]byte(public))
 	if err != nil || len(pins) != 1 || pins[0].Image != verify.Tagged("v2026.11.0") {
@@ -294,6 +298,7 @@ func TestParsePinsReadsMorsePinsPublicFormatAndRefusesAMixOfBoth(t *testing.T) {
 }
 
 func TestAcceptsAForgedDocumentAndVouchesForTheKeyItsUserDataNames(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	publicKey := somePublicKey()
 	for name, o := range map[string]documentOptions{
@@ -311,6 +316,7 @@ func TestAcceptsAForgedDocumentAndVouchesForTheKeyItsUserDataNames(t *testing.T)
 }
 
 func TestRefusesADocumentThatIsNotACOSESign1(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	three, _ := cbor.Marshal([]any{[]byte{0xa1, 0x01, 0x38, 0x22}, map[any]any{}, []byte{}})
 	for name, doc := range map[string][]byte{
@@ -332,18 +338,21 @@ func (f *forge) detached() []byte {
 }
 
 func TestRefusesAnAlgorithmOtherThanES384(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	_, err := verify.Document(f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey(), alg: -7}), f.expect(f.now))
 	refused(t, err, "not signed with ES384")
 }
 
 func TestRefusesADigestOtherThanSHA384(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	_, err := verify.Document(f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey(), digest: "SHA256"}), f.expect(f.now))
 	refused(t, err, "digest is not SHA384")
 }
 
 func TestRefusesASigningCertificateThatIsNotAP384Leaf(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	w := window{f.now.Add(-time.Hour), f.now.Add(time.Hour)}
 	p256 := newParty("i-0123.enc0123.aws", elliptic.P256())
@@ -356,6 +365,7 @@ func TestRefusesASigningCertificateThatIsNotAP384Leaf(t *testing.T) {
 }
 
 func TestRefusesAChainThatDoesNotReachThePinnedRoot(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	doc := f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey()})
 	underAWS := f.expect(f.now)
@@ -384,6 +394,7 @@ func TestRefusesAChainThatDoesNotReachThePinnedRoot(t *testing.T) {
 }
 
 func TestRefusesACertificateNotValidAtTheDocumentsTimestamp(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	for name, at := range map[string]time.Time{
 		"before the chain's notBefore": f.now.Add(-31 * 24 * time.Hour),
@@ -400,6 +411,7 @@ func TestRefusesACertificateNotValidAtTheDocumentsTimestamp(t *testing.T) {
 }
 
 func TestRefusesASignatureThatDoesNotVerify(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	doc := f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey()})
 	flipped := append([]byte{}, doc...)
@@ -421,6 +433,7 @@ func TestRefusesASignatureThatDoesNotVerify(t *testing.T) {
 }
 
 func TestRefusesADocumentOlderThan30MinutesOrMoreThan5MinutesAhead(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	doc := f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey()})
 	for name, now := range map[string]time.Time{
@@ -438,6 +451,7 @@ func TestRefusesADocumentOlderThan30MinutesOrMoreThan5MinutesAhead(t *testing.T)
 }
 
 func TestRefusesAllZeroPCRs(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	zero := strings.Repeat("0", 96)
 	expect := f.expect(f.now)
@@ -448,6 +462,7 @@ func TestRefusesAllZeroPCRs(t *testing.T) {
 }
 
 func TestRefusesPCRsNoPinNamesOrARevokedOrOtherEnvironmentPin(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	doc := f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey()})
 
@@ -491,6 +506,7 @@ func TestRefusesPCRsNoPinNamesOrARevokedOrOtherEnvironmentPin(t *testing.T) {
 }
 
 func TestRefusesUserDataThatDoesNotNameAKeyOfTheEnvironment(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	publicKey := somePublicKey()
 	for name, userData := range map[string][]byte{
@@ -512,6 +528,7 @@ func TestRefusesUserDataThatDoesNotNameAKeyOfTheEnvironment(t *testing.T) {
 }
 
 func TestVerifiesARealNitroDocumentAgainstTheAWSRoot(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/nitro_document.b64")
 	if err != nil {
 		t.Fatal(err)

@@ -31,6 +31,7 @@ func someSPKI(curve elliptic.Curve) []byte {
 }
 
 func TestAttestedSPKIReturnsTheP256KeyTheEnclaveBindsBesideTheVerifiedKey(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	hpke, spki := somePublicKey(), someSPKI(elliptic.P256())
 	got, key, err := verify.AttestedSPKI(f.document(documentOptions{timestamp: f.now, publicKey: hpke, tls: spki}), f.expect(f.now))
@@ -46,6 +47,7 @@ func TestAttestedSPKIReturnsTheP256KeyTheEnclaveBindsBesideTheVerifiedKey(t *tes
 }
 
 func TestAttestedSPKIRefusesADocumentWhosePublicKeyIsMissingJunkOrNotP256(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	edPublic, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -78,6 +80,7 @@ func TestAttestedSPKIRefusesADocumentWhosePublicKeyIsMissingJunkOrNotP256(t *tes
 }
 
 func TestAttestedSPKIRefusesWhateverDocumentRefusesBeforeItReadsTheKey(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	spki := someSPKI(elliptic.P256())
 	_, _, err := verify.AttestedSPKI(f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey(), tls: spki, environment: "prod"}), f.expect(f.now))
@@ -93,6 +96,7 @@ func TestAttestedSPKIRefusesWhateverDocumentRefusesBeforeItReadsTheKey(t *testin
 }
 
 func TestDocumentCarriesPublicKeyAsItIsAndAcceptsADocumentWithAnyOrNone(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	for name, tls := range map[string][]byte{"none": nil, "junk": {1, 2, 3}, "P-256": someSPKI(elliptic.P256())} {
 		key, err := verify.Document(f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey(), tls: tls}), f.expect(f.now))
@@ -106,6 +110,7 @@ func TestDocumentCarriesPublicKeyAsItIsAndAcceptsADocumentWithAnyOrNone(t *testi
 }
 
 func TestTheRealNitroDocumentBindsNoTLSKeySoOnlyAttestedSPKIRefusesIt(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/nitro_document.b64")
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +134,7 @@ func TestTheRealNitroDocumentBindsNoTLSKeySoOnlyAttestedSPKIRefusesIt(t *testing
 }
 
 func TestADocumentShapedAsVeilAttestsIsRefusedOnItsUserDataBeforeItsPublicKeyIsRead(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	tlsKeyHash := sha256.Sum256(someSPKI(elliptic.P256()))
 	veilHashes := []byte("sha256:" + base64.StdEncoding.EncodeToString(tlsKeyHash[:]) + ";sha256:")

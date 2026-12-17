@@ -13,6 +13,7 @@ import (
 )
 
 func TestKeyUnverifiedReadsTheKeyANitroOrStandInDocumentNamesInAnyEnvironmentAndNothingElse(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/nitro_document.b64")
 	if err != nil {
 		t.Fatal(err)

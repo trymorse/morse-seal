@@ -9,6 +9,7 @@ import (
 )
 
 func TestRecordedNitroUserDataV1AndV2LayoutsAndRefusals(t *testing.T) {
+	t.Parallel()
 	x25519Key := bytes.Repeat([]byte{1}, 32)
 	xwingKey := bytes.Repeat([]byte{2}, 1216)
 	wantHash := sha256.Sum256(xwingKey)

@@ -242,31 +242,33 @@ func TestAReplyWithNoBodyIsTheHeadAndAnEmptyFinalFrame(t *testing.T) {
 }
 
 func TestOpenReplyStreamsTheBodyAcrossFramesAndNamesATruncatedOne(t *testing.T) {
-	cek, _ := testKeys(t)
-	var out bytes.Buffer
-	s, _ := NewStream(&out, func() {}, cek)
-	s.Begin(ReplyHead{Status: 200})
-	s.Write([]byte("hello "))
-	time.Sleep(2 * Batch)
-	s.Write([]byte("world"))
-	s.Close()
-	reply, err := OpenReply(bytes.NewReader(out.Bytes()), cek)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body, err := io.ReadAll(reply); err != nil || string(body) != "hello world" {
-		t.Errorf("body %q %v", body, err)
-	}
-	cut, _ := OpenReply(bytes.NewReader(out.Bytes()[:out.Len()-1]), cek)
-	if _, err := io.ReadAll(cut); !errors.Is(err, ErrTruncated) {
-		t.Errorf("a reply short by a byte read as %v", err)
-	}
-	if _, err := OpenReply(bytes.NewReader(out.Bytes()[:saltSize+3]), cek); !errors.Is(err, ErrTruncated) {
-		t.Errorf("a reply cut inside the head's length read as %v", err)
-	}
-	if _, err := OpenReply(bytes.NewReader(nil), cek); !errors.Is(err, ErrTruncated) {
-		t.Errorf("an empty reply read as %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		cek, _ := testKeys(t)
+		var out bytes.Buffer
+		s, _ := NewStream(&out, func() {}, cek)
+		s.Begin(ReplyHead{Status: 200})
+		_, _ = s.Write([]byte("hello "))
+		time.Sleep(2 * Batch)
+		_, _ = s.Write([]byte("world"))
+		s.Close()
+		reply, err := OpenReply(bytes.NewReader(out.Bytes()), cek)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body, err := io.ReadAll(reply); err != nil || string(body) != "hello world" {
+			t.Errorf("body %q %v", body, err)
+		}
+		cut, _ := OpenReply(bytes.NewReader(out.Bytes()[:out.Len()-1]), cek)
+		if _, err := io.ReadAll(cut); !errors.Is(err, ErrTruncated) {
+			t.Errorf("a reply short by a byte read as %v", err)
+		}
+		if _, err := OpenReply(bytes.NewReader(out.Bytes()[:saltSize+3]), cek); !errors.Is(err, ErrTruncated) {
+			t.Errorf("a reply cut inside the head's length read as %v", err)
+		}
+		if _, err := OpenReply(bytes.NewReader(nil), cek); !errors.Is(err, ErrTruncated) {
+			t.Errorf("an empty reply read as %v", err)
+		}
+	})
 }
 
 type countingReader struct {

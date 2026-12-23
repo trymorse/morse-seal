@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -241,6 +243,58 @@ func checkSidecarRouteClassification(t *testing.T) {
 		sc.Close()
 		if (len(r.opened) == 1) != c.sealed {
 			t.Errorf("%s %s: sealed=%v want %v", c.method, c.path, len(r.opened) == 1, c.sealed)
+		}
+	}
+}
+
+// why: the door takes a GET outside a seal only with a declared length of 0. The relay here speaks HTTP/2, as the door
+// does: over HTTP/1.1 net/http finds an empty body by reading it first, so an unknown length never shows.
+func checkSidecarPlainRoutesArriveWithoutABody(t *testing.T) {
+	t.Helper()
+	type arrival struct {
+		path   string
+		proto  int
+		length int64
+	}
+	arrivals := make(chan arrival, 1)
+	relay := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		arrivals <- arrival{r.URL.Path, r.ProtoMajor, r.ContentLength}
+	}))
+	relay.EnableHTTP2 = true
+	relay.StartTLS()
+	defer relay.Close()
+	s, err := configure(options{upstream: relay.URL, key: "sk_test", pins: simWritePins(t), env: "dev", dev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(relay.Certificate())
+	transport, ok := s.relay.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the sidecar's relay client uses a %T, want an *http.Transport", s.relay.Transport)
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	sc := httptest.NewServer(s)
+	defer sc.Close()
+
+	ids := strings.NewReplacer("{id...}", "z-ai/glm-5.3", "{id}", "rcpt_1")
+	for _, rt := range seal.Routes {
+		if rt.Sealed {
+			continue
+		}
+		_, pattern, _ := strings.Cut(rt.Pattern, " ")
+		path := ids.Replace(pattern)
+		resp, err := http.Get(sc.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s: %d, want the relay's 200", path, resp.StatusCode)
+			continue
+		}
+		if got, want := <-arrivals, (arrival{path, 2, 0}); got != want {
+			t.Errorf("GET %s reached the relay as %+v, want %+v", path, got, want)
 		}
 	}
 }
@@ -526,6 +580,7 @@ func checkSidecarFloorHelpers(t *testing.T) {
 
 func TestMorseSealSidecarEndToEndScenarios(t *testing.T) {
 	t.Run("routes", checkSidecarRouteClassification)
+	t.Run("plain routes arrive without a body", checkSidecarPlainRoutesArriveWithoutABody)
 	t.Run("sealing and refusals", checkSidecarSealingAndRefusals)
 	t.Run("attestation and guards", checkSidecarAttestationAndGuards)
 	t.Run("veil and multi-dialect", checkSidecarVeilAndMultiDialect)

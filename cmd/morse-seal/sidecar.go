@@ -117,7 +117,9 @@ func (s *sidecar) forward(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "invalid_path", fmt.Sprintf("morse-seal forwards a relay-alone route only by the exact path it matched, not %q", r.URL.EscapedPath()))
 		return
 	}
-	req, err := s.outer(r.Context(), r.Method, r.URL.Path, http.MaxBytesReader(w, r.Body, seal.MaxBody))
+	// why: a wrapper such as MaxBytesReader hides http.NoBody from the client, which then sends a GET without a body
+	// over HTTP/2 as one of unknown length, and the door refuses a GET that may carry a body.
+	req, err := s.outer(r.Context(), r.Method, r.URL.Path, r.Body)
 	if err != nil {
 		refuse(w, http.StatusBadGateway, "upstream_unreachable", err.Error())
 		return

@@ -18,7 +18,7 @@ Or download a binary for Linux, macOS, or Windows, on amd64 or arm64, from the [
 
 ```sh
 gh attestation verify morse-seal_<version>_linux_amd64.tar.gz --repo trymorse/morse-seal
-gh attestation verify oci://ghcr.io/trymorse/morse-seal:<version> --repo trymorse/morse-seal
+gh attestation verify oci://ghcr.io/trymorse/morse-seal:v<version> --repo trymorse/morse-seal
 ```
 
 Or run the container image:
@@ -112,7 +112,12 @@ The sidecar reads `enclave_pins.json` at a fixed commit of `morse-pins`. By defa
 
 At startup, the sidecar checks that the `--pins-commit` commit is in the history of `main`. GitHub serves a commit from a fork of `morse-pins` under the name `morse-pins`, so without this check a commit that someone gives you could be a fork commit with a list that trusts a revoked image again. The sidecar makes one call to the GitHub REST API, `GET /repos/trymorse/morse-pins/compare/<commit>...main`, and the answer must be `ahead` or `identical`. If the commit is not in the history of `main`, or GitHub does not answer, the sidecar exits with status 2. This is the only REST API call the sidecar makes, so the limit of 60 unauthenticated calls an hour applies only to starts with `--pins-commit`.
 
-These requests go to Morse without a seal, because Morse answers them without model content: `GET /v1/models`, `GET /v1/attestation`, `GET /v1/receipts/{id}`, and `GET /v1/videos/{id}`.
+These requests go to Morse without a seal, because Morse answers them without model content:
+
+- The models and their speeds: `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/catalog`, `GET /v1/speeds`, and `GET /v1/speeds/{id}`.
+- Your key and its usage: `GET /v1/key`, `GET /v1/key/usage`, and `GET /v1/key/usage/days`.
+- The cost of one request, its receipt, or a video's status: `GET /v1/generations/{id}`, `GET /v1/receipts/{id}`, and `GET /v1/videos/{id}`.
+- The server's attestation and version: `GET /v1/attestation` and `GET /v1/version`.
 
 ## What it does not prove
 

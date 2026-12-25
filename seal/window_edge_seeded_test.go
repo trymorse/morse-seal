@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// why: a sealed request's bytes carry one ts, and the worker admits it only when Fresh and then Replays.Admit pass at
-// one clock reading (worker/sealed.go). Anyone holding a copy may send it again at any later moment, so each copy is
+// why: a sealed request's bytes carry one ts, and the worker admits it only when Fresh passes inside Replays.Admit, at
+// one moment (worker/sealed.go). Anyone holding a copy may send it again at any later moment, so each copy is
 // admitted at its first fresh arrival and never again, the last second of the replay window included.
 func TestSeededACopiedSealedRequestIsAdmittedOnceAndNeverAgain(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5282, 240))
@@ -61,7 +61,7 @@ func (w *copiedWorld) sendEveryCopy(now time.Time) string {
 			continue
 		}
 		at, before := w.admitted[req.Enc]
-		got := w.replays.Admit(req.Enc, now)
+		got := admits(&w.replays, req.Enc, now)
 		if got && before {
 			return fmt.Sprintf("a copy with ts %d, first admitted at %s, is admitted again %s later while still fresh", req.TS, at.UTC().Format(time.RFC3339Nano), now.Sub(at))
 		}

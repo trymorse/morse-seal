@@ -37,7 +37,7 @@ func seededArrivalsFault(rng *rand.Rand) string {
 		enc := encs[rng.IntN(len(encs))]
 		at, seen := admitted[enc]
 		want := !seen || now.Sub(at) >= ReplayWindow
-		if got := replays.Admit(enc, now); got != want {
+		if got := admits(&replays, enc, now); got != want {
 			return fmt.Sprintf("step %d: an enc seen before %t, last admitted %s ago, is admitted %t, want %t", step, seen, now.Sub(at), got, want)
 		}
 		if want {
@@ -48,6 +48,11 @@ func seededArrivalsFault(rng *rand.Rand) string {
 		}
 	}
 	return ""
+}
+
+func admits(r *Replays, enc [encSize]byte, now time.Time) bool {
+	_, err := r.Admit(enc, now, func(time.Time) error { return nil })
+	return err == nil
 }
 
 func seededFreshness(rng *rand.Rand, now, started time.Time) (drawnIsFresh bool, fault string) {

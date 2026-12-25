@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/trymorse/morse-seal/verify"
 )
@@ -18,6 +20,25 @@ type snapshot struct {
 
 type pinsSource interface {
 	load(ctx context.Context) (snapshot, error)
+}
+
+type gitHubBrieflyDown struct{ error }
+
+const (
+	startAttempts  = 4
+	startRetryBase = 500 * time.Millisecond
+)
+
+// why: raw.githubusercontent.com answers some reads with 429, 5xx or a dropped connection, and one of them ended the
+// sidecar at startup. A reload while serving is not retried: it holds up every chat, and its failure keeps the pins it had.
+func loadAtStart(ctx context.Context, pins pinsSource) (snapshot, error) {
+	for attempt := 1; ; attempt++ {
+		snap, err := pins.load(ctx)
+		if attempt == startAttempts || !errors.As(err, new(gitHubBrieflyDown)) {
+			return snap, err
+		}
+		time.Sleep(startRetryBase << (attempt - 1))
+	}
 }
 
 type pinsFile string
@@ -82,15 +103,19 @@ func (p pinsRepo) load(ctx context.Context) (snapshot, error) {
 	}
 	resp, err := p.repo.client.Do(req)
 	if err != nil {
-		return snapshot{}, fmt.Errorf("pins %s: %w", origin, err)
+		return snapshot{}, gitHubBrieflyDown{fmt.Errorf("pins %s: %w", origin, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return snapshot{}, fmt.Errorf("pins %s: enclave_pins.json answered %d", origin, resp.StatusCode)
+		err := fmt.Errorf("pins %s: enclave_pins.json answered %d", origin, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+			return snapshot{}, gitHubBrieflyDown{err}
+		}
+		return snapshot{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return snapshot{}, fmt.Errorf("pins %s: %w", origin, err)
+		return snapshot{}, gitHubBrieflyDown{fmt.Errorf("pins %s: %w", origin, err)}
 	}
 	pins, err := verify.ParsePins(data)
 	if err != nil {

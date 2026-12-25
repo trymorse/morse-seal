@@ -49,11 +49,11 @@ type refusal struct {
 const refusalHeld = time.Minute
 
 func newTrust(client *http.Client, environment string, pins pinsSource, source sourceCheck, standIns bool) (*trust, error) {
-	t := &trust{client: client, environment: environment, standIns: standIns, pinsSource: pins, source: source, trusted: map[verify.Pin]trustedImage{}, refused: map[verify.Pin]refusal{}}
-	if err := t.reloadPins(context.Background()); err != nil {
+	snap, err := loadAtStart(context.Background(), pins)
+	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return &trust{client: client, environment: environment, standIns: standIns, pinsSource: pins, source: source, snapshot: snap, trusted: map[verify.Pin]trustedImage{}, refused: map[verify.Pin]refusal{}}, nil
 }
 
 func (t *trust) reloadPins(ctx context.Context) error {

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/trymorse/morse-seal/verify"
@@ -276,6 +277,75 @@ func TestAnImageWhoseSourceIsNotConfirmedIsRefused(t *testing.T) {
 		}
 		if r.sealed.Load() != 0 {
 			t.Errorf("%s: %d sealed requests reached the relay", name, r.sealed.Load())
+		}
+	}
+}
+
+type briefly struct {
+	then  http.Handler
+	fails []int
+	reads int
+}
+
+const dropped = 0
+
+func (b *briefly) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	if !strings.HasSuffix(r.URL.Path, "/enclave_pins.json") {
+		b.then.ServeHTTP(w, r)
+		return w.Result(), nil
+	}
+	b.reads++
+	if b.reads > len(b.fails) {
+		b.then.ServeHTTP(w, r)
+		return w.Result(), nil
+	}
+	if b.fails[b.reads-1] == dropped {
+		return nil, io.ErrUnexpectedEOF
+	}
+	w.WriteHeader(b.fails[b.reads-1])
+	return w.Result(), nil
+}
+
+type start struct {
+	reads   int
+	waited  time.Duration
+	outcome string
+}
+
+func startWhile(t *testing.T, fails []int) (s start) {
+	g, git := newGitHub(t)
+	g.pinAt(mainSHA, "v2026.10.1")
+	synctest.Test(t, func(t *testing.T) {
+		github := &briefly{then: git.Config.Handler, fails: fails}
+		client := &http.Client{Transport: github}
+		began := time.Now()
+		trust, err := newTrust(client, "dev", pinsRepo{repo: gitRemote{client: client, url: "https://github.com/pins"}, raw: "https://raw.githubusercontent.com/raw"}, sourceCheck{}, false)
+		s = start{reads: github.reads, waited: time.Since(began)}
+		if err != nil {
+			s.outcome = err.Error()
+			return
+		}
+		s.outcome = "trusts PCR0 " + trust.current().pins[0].PCR0
+	})
+	return s
+}
+
+// why: alarm #4151, one 503 for enclave_pins.json ended the sidecar at startup. The fix asks for a few tries on 429,
+// 5xx and network errors, and for an exit after the last try and at once on any other status.
+func TestStartupRetriesThePinsOnlyWhileGitHubIsBrieflyDown(t *testing.T) {
+	refused := "pins pins@" + mainSHA + ": enclave_pins.json answered "
+	for name, c := range map[string]struct {
+		fails []int
+		want  start
+	}{
+		"a 503, then the pins":                          {[]int{503}, start{2, 500 * time.Millisecond, "trusts PCR0 " + realPCR0}},
+		"a 429 and a dropped connection, then the pins": {[]int{429, dropped}, start{3, 1500 * time.Millisecond, "trusts PCR0 " + realPCR0}},
+		"a 503 every time":                              {[]int{503, 503, 503, 503}, start{4, 3500 * time.Millisecond, refused + "503"}},
+		"a 404":                                         {[]int{404}, start{1, 0, refused + "404"}},
+	} {
+		if got := startWhile(t, c.fails); got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
 		}
 	}
 }

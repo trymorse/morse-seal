@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -450,6 +452,31 @@ func TestARefusedImageIsNotCheckedAgainForAMinute(t *testing.T) {
 	}
 	if g.commitsSent.Load() != 1 {
 		t.Fatalf("%d source commits fetched for one refused image, want 1", g.commitsSent.Load())
+	}
+}
+
+func TestAClientThatHangsUpDuringTheSourceCheckRefusesNoImage(t *testing.T) {
+	t.Log("intent: a cancelled request never holds an image refused for the requests after it (audit row B0231)")
+	g, git := newGitHub(t)
+	g.pinAt(mainSHA, "v2026.10.1")
+	g.publish("v2026.10.1", releaseMessage("v2026.10.1", realPCR0))
+	_, relay := newEnclaveRelay(t)
+	s, err := sealTo(relay.URL, git.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin verify.Pin
+	for _, p := range s.trust.current().pins {
+		pin = p
+	}
+	gone, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	now := time.Now()
+	if err := s.trust.trustImage(gone, pin, "", now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the request that hung up got %v, want its own cancellation", err)
+	}
+	if err := s.trust.trustImage(t.Context(), pin, "", now); err != nil {
+		t.Fatalf("the next request for the same image: %v, want it trusted", err)
 	}
 }
 

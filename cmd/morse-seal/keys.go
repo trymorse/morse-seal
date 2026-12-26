@@ -100,6 +100,10 @@ func (t *trust) trustImage(ctx context.Context, pin verify.Pin, pins string, now
 		return held.err
 	}
 	source, err := t.source.confirm(ctx, pin)
+	// why: a client that hung up says nothing about the image, so the next one's request checks it again.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		t.mu.Lock()
 		t.refused[pin] = refusal{err: err, at: now}

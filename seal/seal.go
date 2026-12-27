@@ -144,6 +144,8 @@ type Head struct {
 	Seen http.Header `json:"-"`
 	// why: inside the seal so a build from before it, which refuses a head with an unknown field, refuses the call before reserving; beside the seal an older instance would ignore it and draw the included use.
 	CreditsOnly bool `json:"credits_only,omitempty"`
+	// why: a build from before photos sent ahead refuses this head before any charge, rather than send a model photo names it cannot read.
+	Photos bool `json:"photos,omitempty"`
 }
 
 type wireHead struct {

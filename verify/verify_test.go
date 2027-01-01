@@ -1,3 +1,5 @@
+// test-kind: Recorded data and cross-app parity checks
+
 package verify_test
 
 import (

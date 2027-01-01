@@ -1,3 +1,5 @@
+// test-kind: Scenario in the simulated world
+
 package main
 
 import (

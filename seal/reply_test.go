@@ -1,3 +1,5 @@
+// test-kind: Seeded and generated-input runs
+
 package seal
 
 import (

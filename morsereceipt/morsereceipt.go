@@ -3,6 +3,7 @@ package morsereceipt
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,20 +18,25 @@ import (
 )
 
 const (
-	Version            = 1
-	ReceiptIDPrefix    = "mrcpt_"
-	ReceiptIDHexLen    = 32
-	KeyBindingPrefix   = "morse-receipt-key-v1|"
-	SigningDomain      = "morse-receipt/1\x00"
-	HeaderReceiptID    = "X-Morse-Receipt-Id"
-	HeaderReceiptNonce = "X-Morse-Receipt-Nonce"
-	MaxNonceLength     = 128
+	Version              = 1
+	VersionMLDSA65       = 2
+	ReceiptIDPrefix      = "mrcpt_"
+	ReceiptIDHexLen      = 32
+	KeyBindingPrefix     = "morse-receipt-key-v1|"
+	KeyBindingPrefixV2   = "morse-receipt-key-v2|"
+	SigningDomain        = "morse-receipt/1\x00"
+	SigningDomainV2      = "morse-receipt/2\x00"
+	MLDSA65PublicKeySize = 1952
+	MLDSA65SignatureSize = 3309
+	HeaderReceiptID      = "X-Morse-Receipt-Id"
+	HeaderReceiptNonce   = "X-Morse-Receipt-Nonce"
+	MaxNonceLength       = 128
 )
 
 var (
 	ErrInvalidReceiptID = errors.New("morsereceipt: invalid receipt id")
-	ErrInvalidPublicKey = errors.New("morsereceipt: invalid ed25519 public key")
-	ErrInvalidSignature = errors.New("morsereceipt: invalid ed25519 signature")
+	ErrInvalidPublicKey = errors.New("morsereceipt: invalid receipt public key")
+	ErrInvalidSignature = errors.New("morsereceipt: invalid receipt signature")
 	ErrUnsupportedVer   = errors.New("morsereceipt: unsupported receipt version")
 	ErrKeyIDMismatch    = errors.New("morsereceipt: key_id does not match public key")
 	ErrNonceMismatch    = errors.New("morsereceipt: attestation nonce does not bind public key")
@@ -120,15 +126,24 @@ type Bundle struct {
 	EnclaveStatement json.RawMessage `json:"enclave_statement,omitempty"`
 }
 
-func KeyBindingNonce(environment string, pub ed25519.PublicKey) ([32]byte, error) {
+func KeyBindingNonce(environment string, pub []byte) ([32]byte, error) {
 	if environment == "" {
 		return [32]byte{}, ErrEnvMismatch
 	}
-	if len(pub) != ed25519.PublicKeySize {
+	var prefix string
+	switch len(pub) {
+	case ed25519.PublicKeySize:
+		prefix = KeyBindingPrefix
+	case MLDSA65PublicKeySize:
+		if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pub); err != nil {
+			return [32]byte{}, ErrInvalidPublicKey
+		}
+		prefix = KeyBindingPrefixV2
+	default:
 		return [32]byte{}, ErrInvalidPublicKey
 	}
 	h := sha256.New()
-	h.Write([]byte(KeyBindingPrefix))
+	h.Write([]byte(prefix))
 	h.Write([]byte(environment))
 	h.Write([]byte{'|'})
 	h.Write(pub)
@@ -137,7 +152,7 @@ func KeyBindingNonce(environment string, pub ed25519.PublicKey) ([32]byte, error
 	return out, nil
 }
 
-func KeyID(pub ed25519.PublicKey) string {
+func KeyID(pub []byte) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:8])
 }
@@ -274,54 +289,111 @@ func (s *Signer) Sign(r Receipt) (json.RawMessage, error) {
 	return json.RawMessage(canonicalSigned), nil
 }
 
-func SigningInput(raw []byte) (signingInput []byte, signature []byte, err error) {
+func receiptVersion(field any) (int, error) {
+	number, ok := field.(json.Number)
+	if !ok {
+		return 0, ErrUnsupportedVer
+	}
+	ver, err := number.Int64()
+	if err != nil {
+		return 0, ErrUnsupportedVer
+	}
+	return int(ver), nil
+}
+
+func signingInputVersioned(raw []byte) (version int, signingInput []byte, signature []byte, err error) {
 	decoded, err := jcs.DecodeIJSON(raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+		return 0, nil, nil, fmt.Errorf("%w: %w", ErrInvalidPayload, err)
 	}
 	obj, ok := decoded.(map[string]any)
 	if !ok {
-		return nil, nil, ErrInvalidPayload
+		return 0, nil, nil, ErrInvalidPayload
+	}
+	ver, err := receiptVersion(obj["version"])
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	var domain string
+	var wantSigLen int
+	switch ver {
+	case Version:
+		domain = SigningDomain
+		wantSigLen = ed25519.SignatureSize
+	case VersionMLDSA65:
+		domain = SigningDomainV2
+		wantSigLen = MLDSA65SignatureSize
+	default:
+		return 0, nil, nil, ErrUnsupportedVer
 	}
 	sigVal, ok := obj["signature"]
 	if !ok {
-		return nil, nil, ErrMissingSignature
+		return 0, nil, nil, ErrMissingSignature
 	}
 	sigStr, ok := sigVal.(string)
 	if !ok || sigStr == "" {
-		return nil, nil, ErrInvalidSignature
+		return 0, nil, nil, ErrInvalidSignature
 	}
 	sig, err := base64.StdEncoding.DecodeString(sigStr)
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, nil, ErrInvalidSignature
+	if err != nil || len(sig) != wantSigLen {
+		return 0, nil, nil, ErrInvalidSignature
 	}
 	delete(obj, "signature")
 	canonical, err := jcs.Marshal(obj)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+		return 0, nil, nil, fmt.Errorf("%w: %w", ErrInvalidPayload, err)
 	}
-	input := make([]byte, 0, len(SigningDomain)+len(canonical))
-	input = append(input, SigningDomain...)
+	input := make([]byte, 0, len(domain)+len(canonical))
+	input = append(input, domain...)
 	input = append(input, canonical...)
-	return input, sig, nil
+	return ver, input, sig, nil
 }
 
-func Verify(raw []byte, pub ed25519.PublicKey) (Receipt, error) {
-	if len(pub) != ed25519.PublicKeySize {
+func SigningInput(raw []byte) (signingInput []byte, signature []byte, err error) {
+	_, input, sig, err := signingInputVersioned(raw)
+	return input, sig, err
+}
+
+func Verify(raw []byte, pub []byte) (Receipt, error) {
+	var wantVer int
+	var mldsaPub *mldsa.PublicKey
+	switch len(pub) {
+	case ed25519.PublicKeySize:
+		wantVer = Version
+	case MLDSA65PublicKeySize:
+		var err error
+		mldsaPub, err = mldsa.NewPublicKey(mldsa.MLDSA65(), pub)
+		if err != nil {
+			return Receipt{}, ErrInvalidPublicKey
+		}
+		wantVer = VersionMLDSA65
+	default:
 		return Receipt{}, ErrInvalidPublicKey
 	}
-	input, sig, err := SigningInput(raw)
+	ver, input, sig, err := signingInputVersioned(raw)
 	if err != nil {
 		return Receipt{}, err
 	}
-	if !ed25519.Verify(pub, input, sig) {
+	if ver != wantVer {
 		return Receipt{}, ErrInvalidSignature
+	}
+	switch wantVer {
+	case Version:
+		if !ed25519.Verify(ed25519.PublicKey(pub), input, sig) {
+			return Receipt{}, ErrInvalidSignature
+		}
+	case VersionMLDSA65:
+		if err := mldsa.Verify(mldsaPub, input, sig, nil); err != nil {
+			return Receipt{}, ErrInvalidSignature
+		}
+	default:
+		return Receipt{}, ErrUnsupportedVer
 	}
 	var r Receipt
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return Receipt{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
 	}
-	if r.Version != Version {
+	if r.Version != wantVer {
 		return Receipt{}, ErrUnsupportedVer
 	}
 	if !IsReceiptID(r.ReceiptID) {
@@ -333,32 +405,57 @@ func Verify(raw []byte, pub ed25519.PublicKey) (Receipt, error) {
 	return r, nil
 }
 
-func VerifyKeyAttestation(ka KeyAttestation, environment string, allowStandIn bool, expect verify.Expectation) (ed25519.PublicKey, string, error) {
-	pubBytes, err := base64.StdEncoding.DecodeString(ka.PublicKey)
-	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
-		return nil, "", ErrInvalidPublicKey
+func decodeReceiptPublicKey(pubB64 string) ([]byte, error) {
+	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil {
+		return nil, ErrInvalidPublicKey
 	}
-	pub := ed25519.PublicKey(pubBytes)
-	if ka.KeyID != KeyID(pub) {
+	switch len(pubBytes) {
+	case ed25519.PublicKeySize:
+		return pubBytes, nil
+	case MLDSA65PublicKeySize:
+		if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pubBytes); err != nil {
+			return nil, ErrInvalidPublicKey
+		}
+		return pubBytes, nil
+	default:
+		return nil, ErrInvalidPublicKey
+	}
+}
+
+func verifyStandInKeyAttestation(doc []byte, environment string, wantNonce [32]byte) (bool, error) {
+	si, err := verify.ParseStandIn(doc)
+	if err != nil {
+		return false, nil
+	}
+	if si.Environment != environment {
+		return true, ErrEnvMismatch
+	}
+	if !bytes.Equal(si.Nonce, wantNonce[:]) {
+		return true, ErrNonceMismatch
+	}
+	return true, nil
+}
+
+func VerifyKeyAttestation(ka KeyAttestation, environment string, allowStandIn bool, expect verify.Expectation) ([]byte, string, error) {
+	pubBytes, err := decodeReceiptPublicKey(ka.PublicKey)
+	if err != nil {
+		return nil, "", err
+	}
+	if ka.KeyID != KeyID(pubBytes) {
 		return nil, "", ErrKeyIDMismatch
 	}
 	doc, err := base64.StdEncoding.DecodeString(ka.Document)
 	if err != nil || len(doc) == 0 {
 		return nil, "", ErrInvalidAttestDoc
 	}
-	wantNonce, err := KeyBindingNonce(environment, pub)
+	wantNonce, err := KeyBindingNonce(environment, pubBytes)
 	if err != nil {
 		return nil, "", err
 	}
 	if allowStandIn {
-		if si, err := verify.ParseStandIn(doc); err == nil {
-			if si.Environment != environment {
-				return nil, "", ErrEnvMismatch
-			}
-			if !bytes.Equal(si.Nonce, wantNonce[:]) {
-				return nil, "", ErrNonceMismatch
-			}
-			return pub, "", nil
+		if matched, err := verifyStandInKeyAttestation(doc, environment, wantNonce); matched {
+			return pubBytes, "", err
 		}
 	}
 	if expect.Environment == "" {
@@ -371,7 +468,7 @@ func VerifyKeyAttestation(ka KeyAttestation, environment string, allowStandIn bo
 	if !bytes.Equal(k.Nonce, wantNonce[:]) {
 		return nil, "", ErrNonceMismatch
 	}
-	return pub, k.Pin.PCR0, nil
+	return pubBytes, k.Pin.PCR0, nil
 }
 
 func VerifyBundle(raw []byte, environment string, allowStandIn bool, expect verify.Expectation) (Receipt, error) {

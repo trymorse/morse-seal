@@ -30,23 +30,27 @@ func someSPKI(curve elliptic.Curve) []byte {
 	return spki
 }
 
-func TestAttestedSPKIReturnsTheP256KeyTheEnclaveBindsBesideTheVerifiedKey(t *testing.T) {
+func TestAttestedSPKIReturnsTheP256OrP384KeyTheEnclaveBindsBesideTheVerifiedKey(t *testing.T) {
 	t.Parallel()
 	f := newForge(t)
-	hpke, spki := somePublicKey(), someSPKI(elliptic.P256())
-	got, key, err := verify.AttestedSPKI(f.document(documentOptions{timestamp: f.now, publicKey: hpke, tls: spki}), f.expect(f.now))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, spki) || !bytes.Equal(key.TLS, spki) {
-		t.Errorf("spki %x, key.TLS %x, want %x", got, key.TLS, spki)
-	}
-	if !bytes.Equal(key.PublicKey, hpke) || !key.IssuedAt.Equal(f.now) || key.Pin.Name() != "v1.2.3" {
-		t.Errorf("key %+v, want the HPKE key, timestamp and pin Document returns", key)
+	for name, curve := range map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384()} {
+		t.Run(name, func(t *testing.T) {
+			hpke, spki := somePublicKey(), someSPKI(curve)
+			got, key, err := verify.AttestedSPKI(f.document(documentOptions{timestamp: f.now, publicKey: hpke, tls: spki}), f.expect(f.now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, spki) || !bytes.Equal(key.TLS, spki) {
+				t.Errorf("spki %x, key.TLS %x, want %x", got, key.TLS, spki)
+			}
+			if !bytes.Equal(key.PublicKey, hpke) || !key.IssuedAt.Equal(f.now) || key.Pin.Name() != "v1.2.3" {
+				t.Errorf("key %+v, want the HPKE key, timestamp and pin Document returns", key)
+			}
+		})
 	}
 }
 
-func TestAttestedSPKIRefusesADocumentWhosePublicKeyIsMissingJunkOrNotP256(t *testing.T) {
+func TestAttestedSPKIRefusesADocumentWhosePublicKeyIsMissingJunkOrNotP256OrP384(t *testing.T) {
 	t.Parallel()
 	f := newForge(t)
 	edPublic, _, err := ed25519.GenerateKey(rand.Reader)
@@ -66,8 +70,8 @@ func TestAttestedSPKIRefusesADocumentWhosePublicKeyIsMissingJunkOrNotP256(t *tes
 		"junk":            {[]byte{1, 2, 3}, "SubjectPublicKeyInfo"},
 		"the HPKE key":    {somePublicKey(), "SubjectPublicKeyInfo"},
 		"a truncated key": {someSPKI(elliptic.P256())[:60], "SubjectPublicKeyInfo"},
-		"P-384":           {someSPKI(elliptic.P384()), "P-256"},
-		"Ed25519":         {edSPKI, "P-256"},
+		"P-521":           {someSPKI(elliptic.P521()), "P-256 or P-384"},
+		"Ed25519":         {edSPKI, "P-256 or P-384"},
 	} {
 		spki, key, err := verify.AttestedSPKI(f.document(documentOptions{timestamp: f.now, publicKey: somePublicKey(), tls: c.tls}), f.expect(f.now))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
